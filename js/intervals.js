@@ -403,7 +403,9 @@ export function loadSettings() {
     apiKey: '',
     preRampSec: 1.5,
     autoPauseEnabled: true,
+    antiSpiralEnabled: true,
     smoothWindow: 3,
+    audioMode: 'all',
     voiceCoachEnabled: true,
     hydrationReminderMin: 15,
     viewMode: 'road'
@@ -431,11 +433,18 @@ export function loadSettings() {
     if (typeof saved.autoPauseEnabled === 'boolean') {
       defaults.autoPauseEnabled = saved.autoPauseEnabled;
     }
+    if (typeof saved.antiSpiralEnabled === 'boolean') {
+      defaults.antiSpiralEnabled = saved.antiSpiralEnabled;
+    }
     if ([1, 3, 10].includes(Number(saved.smoothWindow))) {
       defaults.smoothWindow = Number(saved.smoothWindow);
     }
-    if (typeof saved.voiceCoachEnabled === 'boolean') {
+    if (['all', 'beeps', 'mute'].includes(saved.audioMode)) {
+      defaults.audioMode = saved.audioMode;
+      defaults.voiceCoachEnabled = saved.audioMode === 'all';
+    } else if (typeof saved.voiceCoachEnabled === 'boolean') {
       defaults.voiceCoachEnabled = saved.voiceCoachEnabled;
+      defaults.audioMode = saved.voiceCoachEnabled ? 'all' : 'beeps';
     }
     if (saved.hydrationReminderMin !== undefined && Number.isFinite(Number(saved.hydrationReminderMin))) {
       defaults.hydrationReminderMin = Math.max(0, Math.min(120, Math.round(Number(saved.hydrationReminderMin))));
@@ -459,7 +468,9 @@ export function saveSettings({
   apiKey,
   preRampSec,
   autoPauseEnabled,
+  antiSpiralEnabled,
   smoothWindow,
+  audioMode,
   voiceCoachEnabled,
   hydrationReminderMin,
   viewMode
@@ -500,6 +511,12 @@ export function saveSettings({
       : 15;
   const normViewMode = ['road', 'pro', 'video', 'gpx'].includes(viewMode) ? viewMode : 'road';
 
+  const normAudioMode = ['all', 'beeps', 'mute'].includes(audioMode)
+    ? audioMode
+    : voiceCoachEnabled === false
+      ? 'beeps'
+      : 'all';
+
   const normalized = {
     ftp: normFtp,
     cp: normCp,
@@ -512,8 +529,10 @@ export function saveSettings({
     apiKey: String(apiKey ?? '').trim(),
     preRampSec: Math.round(Math.max(0, Math.min(3, preRampRaw)) * 10) / 10,
     autoPauseEnabled: autoPauseEnabled === undefined ? true : Boolean(autoPauseEnabled),
+    antiSpiralEnabled: antiSpiralEnabled === undefined ? true : Boolean(antiSpiralEnabled),
     smoothWindow: normSmooth,
-    voiceCoachEnabled: voiceCoachEnabled === undefined ? true : Boolean(voiceCoachEnabled),
+    audioMode: normAudioMode,
+    voiceCoachEnabled: normAudioMode === 'all',
     hydrationReminderMin: normHydration,
     viewMode: normViewMode
   };

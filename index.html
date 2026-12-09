@@ -16,7 +16,7 @@
 <body class="min-h-screen flex flex-col bg-slate-950 text-slate-100 select-none">
 
   <!-- TOP NAVIGATION BAR -->
-  <header class="sticky top-0 z-30 bg-slate-900/95 backdrop-blur border-b border-slate-800 px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+  <header class="app-header sticky top-0 z-30 bg-slate-900/95 backdrop-blur border-b border-slate-800 px-3 py-2 flex flex-wrap items-center justify-between gap-2">
     <div class="flex items-center gap-2 min-w-0">
       <div id="zoneDot" class="w-3 h-3 rounded-full bg-slate-400 shadow-sm shrink-0"></div>
       <div class="truncate">
@@ -28,50 +28,50 @@
     <div class="flex items-center gap-1.5 sm:gap-2 flex-wrap">
       <!-- View Mode Toggle -->
       <div class="flex bg-slate-800 p-0.5 rounded-xl border border-slate-700">
-        <button id="btnViewRoad" class="px-2.5 py-1.5 text-xs font-bold rounded-lg bg-sky-600 text-white transition">Silnice</button>
-        <button id="btnViewPro" class="px-2.5 py-1.5 text-xs font-bold rounded-lg text-slate-300 hover:text-white transition">Pro HUD</button>
-        <button id="btnViewVideo" class="px-2.5 py-1.5 text-xs font-bold rounded-lg text-slate-300 hover:text-white transition">Video</button>
-        <button id="btnViewGpx" class="px-2.5 py-1.5 text-xs font-bold rounded-lg text-slate-300 hover:text-white transition">3D GPX</button>
+        <button id="btnViewRoad" class="min-h-[44px] min-w-[44px] px-2.5 py-1.5 text-xs font-bold rounded-lg bg-sky-600 text-white transition">Silnice</button>
+        <button id="btnViewPro" class="min-h-[44px] min-w-[44px] px-2.5 py-1.5 text-xs font-bold rounded-lg text-slate-300 hover:text-white transition">Pro HUD</button>
+        <button id="btnViewVideo" class="min-h-[44px] min-w-[44px] px-2.5 py-1.5 text-xs font-bold rounded-lg text-slate-300 hover:text-white transition">Video</button>
+        <button id="btnViewGpx" class="min-h-[44px] min-w-[44px] px-2.5 py-1.5 text-xs font-bold rounded-lg text-slate-300 hover:text-white transition">3D GPX</button>
       </div>
 
       <!-- Document Picture-in-Picture (hidden if unsupported) -->
-      <button id="btnPiP" title="Otevřít plovoucí okno (Picture-in-Picture)" class="hidden px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-bold text-slate-200 transition">
+      <button id="btnPiP" title="Otevřít plovoucí okno (Picture-in-Picture)" class="hidden min-h-[44px] min-w-[44px] px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-bold text-slate-200 transition">
         PiP
       </button>
 
       <!-- Wake Lock Indicator -->
-      <div id="wakeLockBadge" title="Zámek obrazovky (Wake Lock)" class="flex items-center gap-1 px-2 py-1.5 rounded-xl bg-slate-800 border border-slate-700 text-[11px] font-semibold text-slate-400">
+      <div id="wakeLockBadge" title="Zámek obrazovky (Wake Lock)" class="min-h-[44px] flex items-center gap-1 px-2 py-1.5 rounded-xl bg-slate-800 border border-slate-700 text-[11px] font-semibold text-slate-400">
         <span id="wakeLockIcon">☀️</span>
         <span id="wakeLockText" class="hidden sm:inline">Auto</span>
       </div>
 
-      <!-- Sound Toggle -->
-      <button id="btnMute" title="Zvukový odpočet" class="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-sm transition">
-        🔊
+      <!-- 3-State Sound Toggle (Vse / Pipani / Ticho) -->
+      <button id="btnMute" title="Režim zvuku: Vše / Jen pípání / Ticho" class="min-h-[44px] min-w-[44px] px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-bold transition">
+        🔊 Vše
       </button>
 
       <!-- Keyboard Shortcuts Help -->
-      <button id="btnShortcutsHelp" title="Klávesové zkratky & BT ovladač (H / ?)" class="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-sm transition">
+      <button id="btnShortcutsHelp" title="Klávesové zkratky & BT ovladač (H / ?)" class="min-h-[44px] min-w-[44px] p-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-sm transition">
         ⌨️
       </button>
 
       <!-- Simulator Quick Toggle -->
-      <button id="btnSimToggle" class="px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-bold text-amber-400 transition">
+      <button id="btnSimToggle" class="min-h-[44px] min-w-[44px] px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-bold text-amber-400 transition">
         Sim: VYP
       </button>
 
       <!-- Simulator 0 RPM Coast Toggle (visible when Sim ON) -->
-      <button id="btnSimCoast" class="hidden min-h-[56px] min-w-[56px] px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-xs font-extrabold text-sky-300 transition">
+      <button id="btnSimCoast" class="hidden min-h-[44px] min-w-[44px] px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-xs font-extrabold text-sky-300 transition">
         Sim: 0 RPM (Coast)
       </button>
 
       <!-- Workouts Modal Button -->
-      <button data-open-modal="modalWorkouts" class="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold transition shadow">
+      <button data-open-modal="modalWorkouts" class="min-h-[44px] min-w-[44px] px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold transition shadow">
         Tréninky
       </button>
 
       <!-- Sensors & Settings Modal Button -->
-      <button data-open-modal="modalSensors" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-white text-xs font-bold flex items-center gap-1.5 transition">
+      <button data-open-modal="modalSensors" class="min-h-[44px] min-w-[44px] px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-white text-xs font-bold flex items-center gap-1.5 transition">
         <span id="bleStatusDot" class="w-2 h-2 rounded-full bg-rose-500"></span>
         <span>Senzory</span>
       </button>
@@ -79,7 +79,7 @@
   </header>
 
   <!-- MAIN CONTENT -->
-  <main class="flex-1 flex flex-col min-w-0 overflow-hidden p-2 sm:p-3 gap-2.5 max-w-7xl w-full mx-auto">
+  <main id="cockpitMain" data-view="road" class="flex-1 flex flex-col min-w-0 overflow-hidden p-2 sm:p-3 gap-2.5 max-w-7xl w-full mx-auto">
 
     <!-- INDEXEDDB CRASH RECOVERY BANNER -->
     <section id="recoveryBanner" class="hidden rounded-2xl bg-indigo-950/90 border border-indigo-500/60 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 shadow-xl">
@@ -132,11 +132,6 @@
       <!-- Auto-Pause / Soft Resume Overlay inside Road -->
       <div id="roadStatusBanner" class="hidden absolute bottom-2.5 left-1/2 -translate-x-1/2 px-3.5 py-1.5 rounded-xl bg-slate-950/90 border border-amber-500/70 text-xs sm:text-sm font-extrabold text-amber-300 shadow-xl pointer-events-none whitespace-nowrap max-w-[92%] truncate">
       </div>
-
-      <!-- Countdown Overlay (3-2-1) -->
-      <div id="countdownOverlay" class="hidden absolute inset-0 flex items-center justify-center pointer-events-none">
-        <div id="countdownNumber" class="text-7xl sm:text-8xl font-black text-white drop-shadow-[0_4px_24px_rgba(56,189,248,0.9)] animate-pulse">3</div>
-      </div>
     </section>
 
     <!-- INLINE ENGINE STATUS BAR (Always visible in both Road & Data Pro modes when active) -->
@@ -150,7 +145,7 @@
         <div id="powerZoneBar" class="absolute top-0 left-0 right-0 h-1.5 bg-slate-500 transition-colors"></div>
         <div class="flex items-center justify-between mt-0.5">
           <span class="text-[11px] font-bold uppercase tracking-wider text-slate-400">Výkon</span>
-          <button id="btnSmooth" class="px-2 py-0.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-[10px] font-bold text-sky-400 border border-slate-700">
+          <button id="btnSmooth" class="min-h-[44px] min-w-[56px] px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-[10px] font-bold text-sky-400 border border-slate-700">
             3s průměr
           </button>
         </div>
@@ -257,7 +252,7 @@
     </section>
 
     <!-- WORKOUT CONTROL BAR -->
-    <section class="rounded-2xl bg-slate-900 border border-slate-800 p-2.5 flex flex-wrap items-center justify-between gap-2 shadow-lg">
+    <section id="workoutControlBar" class="rounded-2xl bg-slate-900 border border-slate-800 p-2.5 flex flex-wrap items-center justify-between gap-2 shadow-lg">
       <div class="flex items-center gap-2 flex-1 sm:flex-none">
         <button id="btnStartPause" class="flex-1 sm:flex-none min-h-[56px] min-w-[56px] px-5 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-white font-extrabold text-sm tracking-wide shadow transition flex items-center justify-center gap-2">
           <span id="startPauseIcon">▶</span>
@@ -295,8 +290,13 @@
 
   </main>
 
-  <!-- TOP SHORTCUT TOAST (1.5s non-intrusive feedback) -->
-  <div id="topToast" class="fixed top-16 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-xl bg-slate-900/95 border border-sky-500/70 text-sky-200 text-xs sm:text-sm font-extrabold shadow-2xl opacity-0 pointer-events-none transition-opacity duration-200 max-w-[90vw] text-center">
+  <!-- GLOBAL COUNTDOWN OVERLAY (3-2-1 across all 4 views) -->
+  <div id="countdownOverlay" class="hidden fixed inset-0 z-50 flex items-center justify-center pointer-events-none">
+    <div id="countdownNumber" class="text-7xl sm:text-8xl font-black text-white drop-shadow-[0_4px_24px_rgba(56,189,248,0.9)] animate-pulse">3</div>
+  </div>
+
+  <!-- BOTTOM SHORTCUT TOAST (1.5s non-intrusive feedback, never blocks header or primary watts) -->
+  <div id="topToast" class="fixed bottom-20 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-xl bg-slate-900/95 border border-sky-500/70 text-sky-200 text-xs sm:text-sm font-extrabold shadow-2xl opacity-0 pointer-events-none transition-opacity duration-200 max-w-[90vw] text-center">
   </div>
 
   <!-- TOAST NOTIFICATION -->
@@ -369,6 +369,17 @@
             <div class="text-xs font-bold text-emerald-400">⚡ Rychlá volná jízda</div>
             <div class="text-[11px] text-slate-400 mt-0.5">60 min manuální ERG blok</div>
           </button>
+        </div>
+
+        <!-- Recent 5 Rides Archive (IndexedDB) -->
+        <div class="p-3.5 rounded-xl bg-slate-950 border border-slate-800 space-y-2">
+          <div class="flex items-center justify-between">
+            <h3 class="text-xs font-extrabold uppercase tracking-wider text-emerald-400">Historie (posledních 5 jízd)</h3>
+            <span class="text-[11px] text-slate-500">IndexedDB</span>
+          </div>
+          <div id="historyList" class="space-y-1.5 text-xs text-slate-400">
+            Zatím nejsou uloženy žádné dokončené jízdy.
+          </div>
         </div>
       </div>
     </div>
@@ -466,6 +477,12 @@
               <label class="flex items-center gap-2 cursor-pointer text-xs font-bold text-slate-200 select-none">
                 <input id="inpVoiceCoach" type="checkbox" checked class="w-5 h-5 rounded accent-sky-500" />
                 <span>Hlasový koučink (CZ)</span>
+              </label>
+            </div>
+            <div class="flex items-end pb-1.5">
+              <label class="flex items-center gap-2 cursor-pointer text-xs font-bold text-slate-200 select-none">
+                <input id="inpAntiSpiral" type="checkbox" checked class="w-5 h-5 rounded accent-amber-500" />
+                <span>Anti-Spiral ERG (&lt;50 RPM)</span>
               </label>
             </div>
           </div>

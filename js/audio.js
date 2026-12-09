@@ -1,6 +1,7 @@
+export const AUDIO_MODES = ['all', 'beeps', 'mute'];
+
 let audioCtx = null;
-let muted = false;
-let voiceCoachEnabled = true;
+let audioMode = 'all';
 
 export function ensureAudio() {
   if (typeof window === 'undefined') return;
@@ -12,7 +13,7 @@ export function ensureAudio() {
 }
 
 export function playBeep(freq = 660, durationMs = 120) {
-  if (muted) return;
+  if (audioMode === 'mute') return;
   try {
     ensureAudio();
     if (!audioCtx) return;
@@ -30,37 +31,37 @@ export function playBeep(freq = 660, durationMs = 120) {
 }
 
 export function playHydrationTone() {
-  if (muted) return;
+  if (audioMode === 'mute') return;
   playBeep(784, 110);
   setTimeout(() => playBeep(1046, 150), 140);
 }
 
-export function isMuted() {
-  return muted;
+export function getAudioMode() {
+  return audioMode;
 }
 
-export function toggleMute() {
-  muted = !muted;
-  if (muted && typeof window !== 'undefined' && 'speechSynthesis' in window) {
+export function setAudioMode(mode) {
+  audioMode = AUDIO_MODES.includes(mode) ? mode : 'all';
+  if (audioMode !== 'all' && typeof window !== 'undefined' && 'speechSynthesis' in window) {
     try {
       window.speechSynthesis.cancel();
     } catch (e) {}
   }
-  return muted;
+  return audioMode;
 }
 
-export function isVoiceCoachEnabled() {
-  return voiceCoachEnabled;
+export function cycleAudioMode() {
+  const idx = AUDIO_MODES.indexOf(audioMode);
+  return setAudioMode(AUDIO_MODES[(idx + 1) % AUDIO_MODES.length]);
 }
 
 export function setVoiceCoachEnabled(enabled) {
-  voiceCoachEnabled = Boolean(enabled);
-  if (!voiceCoachEnabled && typeof window !== 'undefined' && 'speechSynthesis' in window) {
-    try {
-      window.speechSynthesis.cancel();
-    } catch (e) {}
+  if (enabled) {
+    setAudioMode('all');
+  } else if (audioMode === 'all') {
+    setAudioMode('beeps');
   }
-  return voiceCoachEnabled;
+  return audioMode === 'all';
 }
 
 function formatCzechDurationSpeech(durationSec) {
@@ -83,25 +84,30 @@ function formatCzechDurationSpeech(durationSec) {
 }
 
 /**
- * Pure formatter for the 10-second upcoming interval voice prompt in Czech.
+ * Pure formatter for upcoming interval voice prompt in Czech.
+ * Uses punchy 5s prompt for short intervals (<= 45s) and full 10s prompt for longer blocks.
  * @param {{ name: string, watts: number, durationSec: number }} info
  * @returns {string}
  */
 export function formatNextBlockAnnouncement({ name, watts, durationSec }) {
   const cleanName = String(name || 'Další blok').trim();
   const w = Math.round(Number(watts) || 0);
-  const durStr = formatCzechDurationSpeech(durationSec);
+  const dur = Number(durationSec) || 0;
+  if (dur > 0 && dur <= 45) {
+    return `Za pět: ${w} wattů.`;
+  }
+  const durStr = formatCzechDurationSpeech(dur);
   return `Za deset sekund: ${cleanName}, ${w} wattů, ${durStr}.`;
 }
 
 /**
  * Speak a Czech coaching prompt via Web Speech API with safe fallback.
- * Respects both global mute and `voiceCoachEnabled`.
+ * Speaks only in 'all' audio mode.
  * @param {string} text
  * @param {{ priority?: boolean }} options
  */
 export function speak(text, { priority = false } = {}) {
-  if (muted || !voiceCoachEnabled || !text) return;
+  if (audioMode !== 'all' || !text) return;
   if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
 
   try {

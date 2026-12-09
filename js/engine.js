@@ -94,6 +94,13 @@ export function computeSafeResumeWatts(targetWatts, ftp = 250) {
 }
 
 /**
+ * Pure calculation of ERG Anti-Spiral recovery resistance (60% FTP, min 80 W).
+ */
+export function computeErgRecoveryWatts(ftp = 250) {
+  return Math.max(80, Math.round((ftp || 250) * 0.60));
+}
+
+/**
  * Pure linear interpolation for 4s Soft Resume ramp.
  */
 export function computeSoftResumeWatts({ startWatts, targetWatts, elapsedSec, durationSec = 4 }) {
@@ -121,10 +128,14 @@ export function buildExportContent(format, snapshot) {
   if (format === 'csv') {
     const header = 'Time,Seconds,Power_W,Target_W,Cadence_RPM,HeartRate_BPM,Speed_kmh,Distance_km\n';
     const rows = records
-      .map(
-        (r) =>
-          `${r.time},${r.sec},${r.power},${r.target},${r.cadence},${r.hr},${r.speed.toFixed(1)},${r.dist.toFixed(3)}`
-      )
+      .map((r) => {
+        const time = r.timestampIso ?? r.time ?? '';
+        const watts = r.watts ?? r.power ?? 0;
+        const target = r.targetWatts ?? r.target ?? 0;
+        const speedKmh = typeof r.speedMps === 'number' ? r.speedMps * 3.6 : (Number(r.speed) || 0);
+        const distKm = typeof r.distanceM === 'number' ? r.distanceM / 1000 : (Number(r.dist) || 0);
+        return `${time},${r.sec},${watts},${target},${r.cadence},${r.hr},${speedKmh.toFixed(1)},${distKm.toFixed(3)}`;
+      })
       .join('\n');
     return {
       content: header + rows,
@@ -174,6 +185,7 @@ export class WorkoutEngine extends EventTarget {
     this.intensityBias = 100; // 50 to 150
     this.preRampSec = 1.5; // 0 to 3
     this.autoPauseEnabled = true;
+    this.antiSpiralEnabled = true;
     this.hydrationReminderMin = 15; // 0 = off
     this.gpxRoute = null;
     this.gpxSlopeToTrainer = false;
@@ -217,6 +229,9 @@ export class WorkoutEngine extends EventTarget {
     this._pausedSinceMs = null;
     this._lastCountdownNum = 0;
     this._zeroCadenceSinceMs = null;
+    this._lowCadenceSinceMs = null;
+    this._recoveryCadenceSinceMs = null;
+    this.ergRecoveryMode = false;
     this._autoPauseSafeWatts = null;
     this._announcedNextForStepIdx = -1;
     this._lastHydrationBucket = 0;
@@ -229,12 +244,10 @@ export class WorkoutEngine extends EventTarget {
     return this.status === 'RUNNING';
   }
 
-  get ergMode() {
-    return this.controlMode === 'ERG';
-  }
-
-  get ergBiasPct() {
-    return this.intensityBias;
+  _clearErgRecovery() {
+    this.ergRecoveryMode = false;
+    this._lowCadenceSinceMs = null;
+    this._recoveryCadenceSinceMs = null;
   }
 
   _emit(type, detail) {
@@ -340,12 +353,11 @@ export class WorkoutEngine extends EventTarget {
       currentStepIdx: this.currentStepIdx,
       stepElapsedSec: this.stepElapsedSec,
       controlMode: this.controlMode,
-      ergMode: this.ergMode,
       slopePercent: this.slopePercent,
       intensityBias: this.intensityBias,
-      ergBiasPct: this.intensityBias,
       preRampSec: this.preRampSec,
       autoPauseEnabled: this.autoPauseEnabled,
+      antiSpiralEnabled: this.antiSpiralEnabled,
       hydrationReminderMin: this.hydrationReminderMin,
       gpxSlopeRealismPct: this.gpxSlopeRealismPct,
       gpxRoute: this.gpxRoute,
@@ -387,6 +399,8 @@ export class WorkoutEngine extends EventTarget {
       softResumeActive,
       softResumeProgress,
       softResumeWatts,
+      ergRecoveryActive: this.ergRecoveryMode,
+      ergRecoveryWatts: this.ergRecoveryMode ? computeErgRecoveryWatts(this.ftp) : null,
       preRampActive: preRamp.active
     };
   }
@@ -420,13 +434,26 @@ export class WorkoutEngine extends EventTarget {
     this._emit('state-change', this.getState());
   }
 
-  setTrainingConfig({ preRampSec, autoPauseEnabled, hydrationReminderMin, smoothWindow, gpxSlopeRealismPct }) {
+  setTrainingConfig({
+    preRampSec,
+    autoPauseEnabled,
+    antiSpiralEnabled,
+    hydrationReminderMin,
+    smoothWindow,
+    gpxSlopeRealismPct
+  } = {}) {
     if (preRampSec !== undefined && Number.isFinite(Number(preRampSec))) {
       this.preRampSec = Math.round(Math.max(0, Math.min(3, Number(preRampSec))) * 10) / 10;
     }
     if (autoPauseEnabled !== undefined) {
       this.autoPauseEnabled = Boolean(autoPauseEnabled);
       if (!this.autoPauseEnabled) this._zeroCadenceSinceMs = null;
+    }
+    if (antiSpiralEnabled !== undefined) {
+      this.antiSpiralEnabled = Boolean(antiSpiralEnabled);
+      if (!this.antiSpiralEnabled) {
+        this._clearErgRecovery();
+      }
     }
     if (hydrationReminderMin !== undefined && Number.isFinite(Number(hydrationReminderMin))) {
       this.hydrationReminderMin = Math.max(0, Math.min(120, Math.round(Number(hydrationReminderMin))));
@@ -494,6 +521,7 @@ export class WorkoutEngine extends EventTarget {
     this._pausedSinceMs = null;
     this._lastCountdownNum = 0;
     this._zeroCadenceSinceMs = null;
+    this._clearErgRecovery();
     this._autoPauseSafeWatts = null;
     this._announcedNextForStepIdx = -1;
     this._lastHydrationBucket = 0;
@@ -530,6 +558,7 @@ export class WorkoutEngine extends EventTarget {
     this.status = 'FINISHED';
     this.softResume = null;
     this._zeroCadenceSinceMs = null;
+    this._clearErgRecovery();
     this._lastCountdownNum = 0;
     this._emit('countdown', { remaining: 0 });
     this._emit('workout-finish', { manual: true });
@@ -542,6 +571,7 @@ export class WorkoutEngine extends EventTarget {
       this._pausedSinceMs = nowMs;
       this.softResume = null;
       this._zeroCadenceSinceMs = null;
+      this._clearErgRecovery();
       this._emit('workout-pause', {});
       this._emit('state-change', this.getState(nowMs));
       return;
@@ -589,6 +619,7 @@ export class WorkoutEngine extends EventTarget {
       this._lastCountdownNum = 0;
       this._announcedNextForStepIdx = -1;
       this.softResume = null;
+      this._clearErgRecovery();
       const targetWatts = this.getCurrentTargetWatts();
       if (this.status === 'RUNNING' && this.controlMode === 'ERG') {
         this._emit('target-power', { watts: targetWatts, force: true });
@@ -609,6 +640,7 @@ export class WorkoutEngine extends EventTarget {
     this._lastCountdownNum = 0;
     this._announcedNextForStepIdx = -1;
     this.softResume = null;
+    this._clearErgRecovery();
     if (this.status === 'RUNNING' && this.controlMode === 'ERG') {
       this._emit('target-power', { watts: this.getCurrentTargetWatts(), force: true });
     }
@@ -658,6 +690,7 @@ export class WorkoutEngine extends EventTarget {
 
     if (mode === 'SLOPE') {
       this.softResume = null;
+      this._clearErgRecovery();
       if (this.gpxSlopeToTrainer && this.gpxRoute) {
         const scaledGrade = this._computeScaledGpxGrade();
         this.slopePercent = scaledGrade;
@@ -904,6 +937,7 @@ export class WorkoutEngine extends EventTarget {
     this._pausedSinceMs = this._nowFn();
     this._lastCountdownNum = 0;
     this._zeroCadenceSinceMs = null;
+    this._clearErgRecovery();
     this._autoPauseSafeWatts = null;
     this._announcedNextForStepIdx = -1;
     this._lastHydrationBucket =
@@ -949,6 +983,8 @@ export class WorkoutEngine extends EventTarget {
             60,
             Math.min(this.ftp * 1.4, this.ftp * (0.62 + this.slopePercent * 0.045))
           );
+        } else if (this.ergRecoveryMode && this.controlMode === 'ERG') {
+          simTargetW = computeErgRecoveryWatts(this.ftp);
         } else if (this.softResume?.active) {
           const softElapsed = Math.max(0, (nowMs - this.softResume.startMs) / 1000);
           simTargetW = computeSoftResumeWatts({
@@ -1000,6 +1036,7 @@ export class WorkoutEngine extends EventTarget {
           this._pausedSinceMs = nowMs;
           this.softResume = null;
           this._zeroCadenceSinceMs = null;
+          this._clearErgRecovery();
           this.metrics.discardTrailingLowPowerSeconds(3, 20);
           const safeWatts = computeSafeResumeWatts(targetW, this.ftp);
           this._autoPauseSafeWatts = safeWatts;
@@ -1093,18 +1130,14 @@ export class WorkoutEngine extends EventTarget {
 
         const speedMps = this.speedKmh / 3.6;
         const sample = {
-          time: timestampIso,
-          timestampIso,
           sec: this._lastTelemetrySec,
+          timestampIso,
           blockIndex: this.currentStepIdx,
-          power: this.rawPower,
           watts: this.rawPower,
-          target: this.getCurrentTargetWatts(),
+          targetWatts: this.getCurrentTargetWatts(),
           cadence: this.cadence,
           hr: this.hr,
-          speed: this.speedKmh,
           speedMps,
-          dist: this.distanceKm,
           distanceM: this.rideDistanceM
         };
         if (gpxPt) {
@@ -1151,11 +1184,12 @@ export class WorkoutEngine extends EventTarget {
         }
       }
 
-      // 10s upcoming interval voice announcement
+      // Dynamic upcoming interval voice announcement (5s for <=45s blocks, 10s for longer blocks)
       const nextStep = this.steps[this.currentStepIdx + 1];
+      const leadSec = nextStep ? (nextStep.duration <= 45 ? 5 : 10) : 10;
       if (
         nextStep &&
-        rem <= 10 &&
+        rem <= leadSec &&
         rem > 0 &&
         this._announcedNextForStepIdx !== this.currentStepIdx
       ) {
@@ -1165,7 +1199,8 @@ export class WorkoutEngine extends EventTarget {
           kind: 'next-block',
           name: nextStep.text,
           watts: nextWatts,
-          durationSec: nextStep.duration
+          durationSec: nextStep.duration,
+          leadSec
         });
       }
 
@@ -1175,10 +1210,54 @@ export class WorkoutEngine extends EventTarget {
         this._emit('countdown', { remaining: cdNum });
       }
 
-      // ERG trainer command dispatch (Soft Resume > Pre-ramp > Normal ERG)
+      // ERG trainer command dispatch (Anti-Spiral Recovery > Soft Resume > Pre-ramp > Normal ERG)
       if (this.controlMode === 'ERG') {
         const currentTarget = this.getCurrentTargetWatts();
-        if (this.softResume?.active) {
+
+        if (this.antiSpiralEnabled) {
+          if (!this.ergRecoveryMode) {
+            if (currentTarget > this.ftp * 0.85 && this.cadence > 0 && this.cadence < 50 && !this.softResume?.active) {
+              if (this._lowCadenceSinceMs === null) {
+                this._lowCadenceSinceMs = nowMs;
+              } else if (nowMs - this._lowCadenceSinceMs >= 2000) {
+                this.ergRecoveryMode = true;
+                this._lowCadenceSinceMs = null;
+                this._recoveryCadenceSinceMs = null;
+                const recWatts = computeErgRecoveryWatts(this.ftp);
+                this._emit('erg-recovery', { active: true, watts: recWatts });
+                this._emit('target-power', { watts: recWatts, force: true, ergRecovery: true });
+              }
+            } else {
+              this._lowCadenceSinceMs = null;
+            }
+          } else {
+            if (currentTarget <= this.ftp * 0.85) {
+              this._clearErgRecovery();
+              this._emit('erg-recovery', { active: false });
+              this._emit('target-power', { watts: currentTarget, force: true });
+            } else if (this.cadence >= 65) {
+              if (this._recoveryCadenceSinceMs === null) {
+                this._recoveryCadenceSinceMs = nowMs;
+              } else if (nowMs - this._recoveryCadenceSinceMs >= 1000) {
+                const recWatts = computeErgRecoveryWatts(this.ftp);
+                this._clearErgRecovery();
+                const initialW = this._startSoftResume(recWatts, nowMs);
+                this._emit('erg-recovery', { active: false, softResumeActive: Boolean(this.softResume) });
+                this._emit('target-power', {
+                  watts: initialW,
+                  force: true,
+                  softResume: Boolean(this.softResume)
+                });
+              }
+            } else {
+              this._recoveryCadenceSinceMs = null;
+            }
+          }
+        }
+
+        if (this.ergRecoveryMode) {
+          this._emit('target-power', { watts: computeErgRecoveryWatts(this.ftp), force: false, ergRecovery: true });
+        } else if (this.softResume?.active) {
           const softElapsed = Math.max(0, (nowMs - this.softResume.startMs) / 1000);
           if (softElapsed >= this.softResume.durationSec) {
             this.softResume = null;

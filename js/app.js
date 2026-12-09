@@ -1,11 +1,13 @@
 import {
+  cycleAudioMode,
   ensureAudio,
   formatNextBlockAnnouncement,
+  getAudioMode,
   playBeep,
   playHydrationTone,
+  setAudioMode,
   setVoiceCoachEnabled,
-  speak,
-  toggleMute as toggleAudioMute
+  speak
 } from './audio.js';
 import { BleFtmsController } from './ble-ftms.js';
 import {
@@ -33,9 +35,12 @@ import {
 import { attachKeyboardControls } from './controls.js';
 import {
   clearActiveSession,
+  deleteRideFromHistory,
   isRecoverableSession,
+  listRideHistory,
   loadActiveSession,
-  saveActiveSession
+  saveActiveSession,
+  saveRideToHistory
 } from './storage.js';
 import { createRoad25DView } from './views/road25d.js';
 import { createProHudView } from './views/pro-hud.js';
@@ -69,7 +74,7 @@ const gpxView = createGpx3DView(document.getElementById('gpxSection'), {
 const chartCanvas = document.getElementById('chartCanvas');
 const chartCtx = chartCanvas.getContext('2d');
 
-let viewMode = 'road'; // 'road' | 'pro'
+let viewMode = 'road'; // 'road' | 'pro' | 'video' | 'gpx'
 let intervalsRange = 'today';
 let lastSavedSessionSec = -1;
 let pendingRecoverySession = null;
@@ -77,6 +82,7 @@ let suppressSessionClear = false;
 let pipWindow = null;
 let lastFinishedSummarySession = null;
 let lastFinishedTcxXml = '';
+let lastChartDrawKey = '';
 
 /* =========================================================================
    UI HELPERS
@@ -99,6 +105,9 @@ function showTopToast(msg, duration = 1500) {
 
 function openModal(id) {
   document.getElementById(id).classList.remove('hidden');
+  if (id === 'modalWorkouts') {
+    refreshRideHistoryUI();
+  }
 }
 
 function closeModal(id) {
@@ -128,6 +137,10 @@ function resizeCanvases() {
 
 function setViewMode(mode, { persist = true } = {}) {
   viewMode = ['road', 'pro', 'video', 'gpx'].includes(mode) ? mode : 'road';
+  const mainEl = document.getElementById('cockpitMain');
+  if (mainEl) {
+    mainEl.dataset.view = viewMode;
+  }
   const isRoad = viewMode === 'road';
   roadView.setActive(isRoad);
   if (isRoad) {
@@ -182,6 +195,7 @@ function setViewMode(mode, { persist = true } = {}) {
   }
 
   const snap = engine.getState();
+  updateStatusIndicators(snap);
   proHudView.render(snap);
   videoView.render(snap);
   gpxView.render(snap);
@@ -191,7 +205,7 @@ function setViewMode(mode, { persist = true } = {}) {
     if (viewMode === 'gpx') {
       gpxView.resize();
     }
-    drawChart(engine.getState());
+    maybeDrawChart(engine.getState(), { force: true });
   }, 50);
 }
 
@@ -307,29 +321,69 @@ function updateSimUI(s) {
   }
 }
 
+function updateAudioModeUI(mode = getAudioMode()) {
+  const btn = document.getElementById('btnMute');
+  const voiceCheckbox = document.getElementById('inpVoiceCoach');
+  if (btn) {
+    if (mode === 'mute') {
+      btn.textContent = '🔇 Ticho';
+      btn.classList.remove('border-slate-700', 'text-slate-200', 'border-amber-500/50', 'text-amber-300');
+      btn.classList.add('border-rose-500/50', 'text-rose-300');
+    } else if (mode === 'beeps') {
+      btn.textContent = '🔔 Pípání';
+      btn.classList.remove('border-slate-700', 'text-slate-200', 'border-rose-500/50', 'text-rose-300');
+      btn.classList.add('border-amber-500/50', 'text-amber-300');
+    } else {
+      btn.textContent = '🔊 Vše';
+      btn.classList.remove('border-rose-500/50', 'text-rose-300', 'border-amber-500/50', 'text-amber-300');
+      btn.classList.add('border-slate-700', 'text-slate-200');
+    }
+  }
+  if (voiceCheckbox) {
+    voiceCheckbox.checked = mode === 'all';
+  }
+}
+
 function updateStatusIndicators(s) {
   const roadBanner = document.getElementById('roadStatusBanner');
   const hudBar = document.getElementById('hudStatusBar');
+  const isRoad = viewMode === 'road';
+
+  let msg = '';
+  let roadClasses = '';
+  let hudClasses = '';
 
   if (s.status === 'AUTO_PAUSED') {
-    const msg = '⏸ AUTO-PAUZA (0 RPM) — začni šlapat pro pokračování';
-    roadBanner.textContent = msg;
-    roadBanner.className =
+    msg = '⏸ AUTO-PAUZA (0 RPM) — začni šlapat pro pokračování';
+    roadClasses =
       'absolute bottom-2.5 left-1/2 -translate-x-1/2 px-3.5 py-1.5 rounded-xl bg-amber-950/95 border border-amber-400 text-xs sm:text-sm font-extrabold text-amber-200 shadow-xl pointer-events-none whitespace-nowrap max-w-[92%] truncate';
-    hudBar.textContent = msg;
-    hudBar.className =
+    hudClasses =
       'rounded-xl px-3.5 py-2 text-xs sm:text-sm font-extrabold text-center border shadow bg-amber-950/90 border-amber-500/70 text-amber-200';
+  } else if (s.ergRecoveryActive) {
+    msg = `🛡️ ERG RECOVERY (${s.ergRecoveryWatts} W) — roztoč nohy > 65 RPM`;
+    roadClasses =
+      'absolute bottom-2.5 left-1/2 -translate-x-1/2 px-3.5 py-1.5 rounded-xl bg-emerald-950/95 border border-emerald-400 text-xs sm:text-sm font-extrabold text-emerald-200 shadow-xl pointer-events-none whitespace-nowrap max-w-[92%] truncate';
+    hudClasses =
+      'rounded-xl px-3.5 py-2 text-xs sm:text-sm font-extrabold text-center border shadow bg-emerald-950/90 border-emerald-500/70 text-emerald-200';
   } else if (s.softResumeActive) {
-    const msg = `⚡ SOFT RESUME (${s.softResumeWatts} W → ${s.targetWatts} W)`;
-    roadBanner.textContent = msg;
-    roadBanner.className =
+    msg = `⚡ SOFT RESUME (${s.softResumeWatts} W → ${s.targetWatts} W)`;
+    roadClasses =
       'absolute bottom-2.5 left-1/2 -translate-x-1/2 px-3.5 py-1.5 rounded-xl bg-sky-950/95 border border-sky-400 text-xs sm:text-sm font-extrabold text-sky-200 shadow-xl pointer-events-none whitespace-nowrap max-w-[92%] truncate';
-    hudBar.textContent = msg;
-    hudBar.className =
+    hudClasses =
       'rounded-xl px-3.5 py-2 text-xs sm:text-sm font-extrabold text-center border shadow bg-sky-950/90 border-sky-500/70 text-sky-200';
-  } else {
+  }
+
+  if (!msg) {
     roadBanner.classList.add('hidden');
     hudBar.classList.add('hidden');
+  } else if (isRoad) {
+    roadBanner.textContent = msg;
+    roadBanner.className = roadClasses;
+    hudBar.classList.add('hidden');
+  } else {
+    roadBanner.classList.add('hidden');
+    hudBar.textContent = msg;
+    hudBar.className = hudClasses;
   }
 }
 
@@ -550,8 +604,9 @@ function drawChart(s) {
     ctx.lineWidth = 2;
     ctx.beginPath();
     s.records.forEach((r, i) => {
+      const powerVal = r.watts ?? r.power ?? 0;
       const x = (r.sec / totalT) * w;
-      const y = h - padBot - (Math.min(maxW, r.power) / maxW) * usableH;
+      const y = h - padBot - (Math.min(maxW, powerVal) / maxW) * usableH;
       if (i === 0) ctx.moveTo(x, y);
       else ctx.lineTo(x, y);
     });
@@ -588,6 +643,13 @@ function drawChart(s) {
   ctx.stroke();
 }
 
+function maybeDrawChart(s, { force = false } = {}) {
+  const key = `${s.elapsedSec}|${s.intensityBias}|${s.currentStepIdx}|${s.totalDuration}|${s.records.length}|${viewMode}|${chartCanvas.width}x${chartCanvas.height}`;
+  if (!force && key === lastChartDrawKey) return;
+  lastChartDrawKey = key;
+  drawChart(s);
+}
+
 /* =========================================================================
    SETTINGS, WORKOUTS & EXPORT ACTIONS
    ========================================================================= */
@@ -605,9 +667,11 @@ function applySavedSettings() {
   document.getElementById('inpPreRamp').value = cfg.preRampSec;
   document.getElementById('inpHydration').value = cfg.hydrationReminderMin;
   document.getElementById('inpAutoPause').checked = cfg.autoPauseEnabled;
-  document.getElementById('inpVoiceCoach').checked = cfg.voiceCoachEnabled;
+  document.getElementById('inpAntiSpiral').checked = cfg.antiSpiralEnabled !== false;
 
-  setVoiceCoachEnabled(cfg.voiceCoachEnabled);
+  const initialMode = cfg.audioMode || (cfg.voiceCoachEnabled === false ? 'beeps' : 'all');
+  setAudioMode(initialMode);
+  updateAudioModeUI(getAudioMode());
   engine.setAthleteConfig({
     ftp: cfg.ftp,
     cp: cfg.cp,
@@ -619,6 +683,7 @@ function applySavedSettings() {
   engine.setTrainingConfig({
     preRampSec: cfg.preRampSec,
     autoPauseEnabled: cfg.autoPauseEnabled,
+    antiSpiralEnabled: cfg.antiSpiralEnabled !== false,
     hydrationReminderMin: cfg.hydrationReminderMin,
     smoothWindow: cfg.smoothWindow,
     gpxSlopeRealismPct: cfg.gpxSlopeRealismPct
@@ -627,6 +692,7 @@ function applySavedSettings() {
 }
 
 function persistSettings() {
+  const audioMode = getAudioMode();
   const cfg = saveSettings({
     ftp: document.getElementById('inpFtp').value,
     cp: document.getElementById('inpCp').value,
@@ -640,7 +706,9 @@ function persistSettings() {
     preRampSec: document.getElementById('inpPreRamp').value,
     hydrationReminderMin: document.getElementById('inpHydration').value,
     autoPauseEnabled: document.getElementById('inpAutoPause').checked,
-    voiceCoachEnabled: document.getElementById('inpVoiceCoach').checked,
+    antiSpiralEnabled: document.getElementById('inpAntiSpiral').checked,
+    voiceCoachEnabled: audioMode === 'all',
+    audioMode,
     smoothWindow: engine.smoothWindow,
     viewMode
   });
@@ -648,7 +716,7 @@ function persistSettings() {
   document.getElementById('inpWPrime').value = cfg.wPrimeKJ.toFixed(1);
   document.getElementById('inpRiderWeight').value = cfg.riderWeightKg;
   document.getElementById('inpSlopeRealism').value = cfg.gpxSlopeRealismPct;
-  setVoiceCoachEnabled(cfg.voiceCoachEnabled);
+  updateAudioModeUI(cfg.audioMode);
   engine.setAthleteConfig({
     ftp: cfg.ftp,
     cp: cfg.cp,
@@ -660,6 +728,7 @@ function persistSettings() {
   engine.setTrainingConfig({
     preRampSec: cfg.preRampSec,
     autoPauseEnabled: cfg.autoPauseEnabled,
+    antiSpiralEnabled: cfg.antiSpiralEnabled !== false,
     hydrationReminderMin: cfg.hydrationReminderMin,
     gpxSlopeRealismPct: cfg.gpxSlopeRealismPct
   });
@@ -898,13 +967,146 @@ function openSummaryModal() {
   openModal('modalSummary');
 }
 
+async function refreshRideHistoryUI() {
+  const listEl = document.getElementById('historyList');
+  if (!listEl) return;
+
+  const items = await listRideHistory();
+  listEl.textContent = '';
+
+  if (items.length === 0) {
+    const emptyEl = document.createElement('div');
+    emptyEl.className = 'text-slate-400';
+    emptyEl.textContent =
+      'Zatím žádné dokončené jízdy. Dokonči jízdu (min. 10 s) a uloží se sem automaticky.';
+    listEl.appendChild(emptyEl);
+    return;
+  }
+
+  const cfg = loadSettings();
+  const canUpload = Boolean(cfg.apiKey && cfg.athleteId !== undefined);
+
+  items.forEach((item) => {
+    const row = document.createElement('div');
+    row.className =
+      'bg-slate-800/80 border border-slate-700 rounded-lg p-2.5 flex flex-wrap items-center justify-between gap-2';
+
+    const info = document.createElement('div');
+    info.className = 'min-w-0 flex-1';
+
+    const title = document.createElement('div');
+    title.className = 'font-bold text-white truncate';
+    title.textContent = item.workoutName || 'Trénink';
+
+    const meta = document.createElement('div');
+    meta.className = 'text-slate-400';
+    const dateLabel = item.finishedAtIso
+      ? new Date(item.finishedAtIso).toLocaleString('cs-CZ', {
+          dateStyle: 'short',
+          timeStyle: 'short'
+        })
+      : '';
+    meta.textContent = `${dateLabel} • ${formatMMSS(item.durationSec || 0)} • NP ${item.np || 0} W • TSS ${Number(item.tss || 0).toFixed(0)} • ${Number(item.distanceKm || 0).toFixed(1)} km`;
+
+    info.append(title, meta);
+
+    const actions = document.createElement('div');
+    actions.className = 'flex items-center gap-1.5 flex-wrap';
+
+    const btnTcx = document.createElement('button');
+    btnTcx.type = 'button';
+    btnTcx.className =
+      'px-2.5 py-1.5 rounded bg-sky-700 hover:bg-sky-600 text-white font-bold transition';
+    btnTcx.textContent = 'Stáhnout .TCX';
+    btnTcx.addEventListener('click', () => {
+      try {
+        const xml = buildTcxXml(item.session);
+        const dt = item.finishedAtIso ? new Date(item.finishedAtIso) : new Date();
+        downloadBlob(xml, 'application/vnd.garmin.tcx+xml;charset=utf-8;', buildTcxFilename(dt));
+        showToast('Historický soubor .TCX stažen');
+      } catch (err) {
+        showToast(`Chyba exportu: ${err.message}`);
+      }
+    });
+
+    const btnUpload = document.createElement('button');
+    btnUpload.type = 'button';
+    btnUpload.className =
+      'px-2.5 py-1.5 rounded bg-emerald-700 hover:bg-emerald-600 disabled:opacity-40 text-white font-bold transition';
+    btnUpload.textContent = 'Intervals.icu';
+    btnUpload.disabled = !canUpload;
+    btnUpload.addEventListener('click', async () => {
+      const latestCfg = loadSettings();
+      btnUpload.disabled = true;
+      btnUpload.textContent = 'Nahrávám...';
+      try {
+        const xml = buildTcxXml(item.session);
+        const dt = item.finishedAtIso ? new Date(item.finishedAtIso) : new Date();
+        const res = await uploadActivityToIntervals({
+          athleteId: latestCfg.athleteId,
+          apiKey: latestCfg.apiKey,
+          tcxXml: xml,
+          filename: buildTcxFilename(dt),
+          name: item.workoutName || 'Garáž Cockpit jízda',
+          description: 'Nahráno z archivu Garáž Cockpit'
+        });
+        btnUpload.textContent = 'Nahráno ✓';
+        showToast(`Nahráno do Intervals.icu${res.id ? ` (ID: ${res.id})` : ''}`);
+      } catch (err) {
+        btnUpload.disabled = false;
+        btnUpload.textContent = 'Intervals.icu';
+        showToast(`Chyba nahrání: ${err.message}`);
+      }
+    });
+
+    const btnDel = document.createElement('button');
+    btnDel.type = 'button';
+    btnDel.className =
+      'px-2.5 py-1.5 rounded bg-slate-700 hover:bg-rose-700 text-slate-200 hover:text-white font-bold transition';
+    btnDel.textContent = 'Smazat';
+    btnDel.addEventListener('click', async () => {
+      await deleteRideFromHistory(item.id);
+      await refreshRideHistoryUI();
+    });
+
+    actions.append(btnTcx, btnUpload, btnDel);
+    row.append(info, actions);
+    listEl.appendChild(row);
+  });
+}
+
+async function saveFinishedRideToHistory() {
+  try {
+    const session = engine.exportSessionState();
+    const snap = engine.getState();
+    const summary = computeSessionSummary(session, snap);
+    const finishedAt = Date.now();
+    await saveRideToHistory({
+      id: `ride_${finishedAt}_${Math.random().toString(36).slice(2, 7)}`,
+      finishedAt,
+      finishedAtIso: new Date(finishedAt).toISOString(),
+      workoutName: summary.workoutName || session.workoutName || 'Trénink',
+      durationSec: summary.durationSec,
+      distanceKm: summary.distanceKm,
+      avgWatts: summary.avgWatts,
+      np: summary.np,
+      tss: summary.tss,
+      avgHr: summary.avgHr,
+      session
+    });
+    await refreshRideHistoryUI();
+  } catch {
+    // Non-fatal if IndexedDB quota or private browsing rejects history write
+  }
+}
+
 /* =========================================================================
    EVENT WIRING: ENGINE <-> BLE <-> STORAGE <-> AUDIO <-> DOM
    ========================================================================= */
 engine.addEventListener('state-change', (e) => {
   const s = e.detail;
   updateHUD(s);
-  drawChart(s);
+  maybeDrawChart(s);
 
   // Crash recovery autosave every 5 seconds while ride is active
   if (s.status === 'RUNNING' || s.status === 'AUTO_PAUSED') {
@@ -921,6 +1123,7 @@ engine.addEventListener('smoothing-change', () => {
 
 engine.addEventListener('workout-loaded', (e) => {
   document.getElementById('headerWorkoutName').textContent = e.detail.name;
+  maybeDrawChart(engine.getState(), { force: true });
 });
 
 engine.addEventListener('workout-reset', () => {
@@ -931,6 +1134,7 @@ engine.addEventListener('workout-reset', () => {
   if (!suppressSessionClear) {
     clearActiveSession();
   }
+  maybeDrawChart(engine.getState(), { force: true });
 });
 
 engine.addEventListener('workout-start', (e) => {
@@ -982,6 +1186,15 @@ engine.addEventListener('gpx-slope-override', () => {
   showToast('Sklon z GPX vypnut (ruční sklon)');
 });
 
+engine.addEventListener('erg-recovery', (e) => {
+  if (e.detail?.active) {
+    playBeep(520, 180);
+    showToast('🛡️ ERG Recovery aktivní – roztoč nohy nad 65 RPM', 4000);
+  } else {
+    showToast('ERG Recovery ukončeno – plynulý návrat výkonu', 2500);
+  }
+});
+
 engine.addEventListener('voice-cue', (e) => {
   if (e.detail?.kind === 'next-block') {
     speak(formatNextBlockAnnouncement(e.detail));
@@ -1003,6 +1216,9 @@ engine.addEventListener('workout-finish', () => {
     ble.sendStop();
   }
   if (engine.elapsedSec >= 10 || engine.records.length > 0) {
+    if (engine.elapsedSec >= 10 || engine.records.length >= 10) {
+      saveFinishedRideToHistory();
+    }
     openSummaryModal();
   }
   lastSavedSessionSec = -1;
@@ -1121,9 +1337,15 @@ if ('documentPictureInPicture' in window) {
 }
 
 document.getElementById('btnMute').addEventListener('click', () => {
-  const muted = toggleAudioMute();
-  document.getElementById('btnMute').textContent = muted ? '🔇' : '🔊';
-  showToast(muted ? 'Zvuky ztlumeny' : 'Zvuky zapnuty');
+  const mode = cycleAudioMode();
+  updateAudioModeUI(mode);
+  persistSettings();
+  const labels = {
+    all: 'Zvuky: Vše (pípání + hlas)',
+    beeps: 'Zvuky: Jen pípání (bez hlasu)',
+    mute: 'Zvuky: Ztlumeno'
+  };
+  showToast(labels[mode] || 'Zvuky aktualizovány');
 });
 
 document.getElementById('btnSimToggle').addEventListener('click', () => engine.toggleSimulator());
@@ -1138,6 +1360,7 @@ document.getElementById('btnPrevInterval').addEventListener('click', () => engin
 document.getElementById('btnNextInterval').addEventListener('click', () => engine.nextInterval());
 document.getElementById('btnExtendBlock').addEventListener('click', () => {
   engine.extendCurrentBlock(300);
+  maybeDrawChart(engine.getState(), { force: true });
   showToast('Aktuální blok prodloužen o +5 min');
 });
 document.getElementById('btnControlMode').addEventListener('click', () => {
@@ -1150,7 +1373,10 @@ document.getElementById('btnControlMode').addEventListener('click', () => {
 });
 
 document.querySelectorAll('[data-bias]').forEach((btn) => {
-  btn.addEventListener('click', () => engine.adjustBias(Number(btn.dataset.bias)));
+  btn.addEventListener('click', () => {
+    engine.adjustBias(Number(btn.dataset.bias));
+    maybeDrawChart(engine.getState(), { force: true });
+  });
 });
 
 document.querySelectorAll('[data-slope]').forEach((btn) => {
@@ -1367,7 +1593,17 @@ document.getElementById('btnDisconnectTrainer').addEventListener('click', () => 
 document.getElementById('btnConnectHR').addEventListener('click', () => ble.connectHR());
 document.getElementById('btnClearBleLog').addEventListener('click', clearBleLog);
 
-['inpFtp', 'inpCp', 'inpWPrime', 'inpLthr', 'inpMaxHr', 'inpRiderWeight', 'inpSlopeRealism', 'inpAthleteId', 'inpApiKey', 'inpPreRamp', 'inpHydration', 'inpAutoPause', 'inpVoiceCoach'].forEach(
+document.getElementById('inpVoiceCoach').addEventListener('change', (e) => {
+  if (e.target.checked) {
+    setVoiceCoachEnabled(true);
+  } else if (getAudioMode() === 'all') {
+    setVoiceCoachEnabled(false);
+  }
+  updateAudioModeUI(getAudioMode());
+  persistSettings();
+});
+
+['inpFtp', 'inpCp', 'inpWPrime', 'inpLthr', 'inpMaxHr', 'inpRiderWeight', 'inpSlopeRealism', 'inpAthleteId', 'inpApiKey', 'inpPreRamp', 'inpHydration', 'inpAutoPause', 'inpAntiSpiral'].forEach(
   (id) => {
     document.getElementById(id).addEventListener('change', persistSettings);
   }
@@ -1395,6 +1631,11 @@ window.addEventListener('pagehide', () => {
   ) {
     saveActiveSession(engine.exportSessionState());
   }
+  videoView.destroy();
+});
+
+window.addEventListener('beforeunload', () => {
+  videoView.destroy();
 });
 
 window.addEventListener('resize', () => {
@@ -1402,7 +1643,7 @@ window.addEventListener('resize', () => {
   if (viewMode === 'gpx') {
     gpxView.resize();
   }
-  drawChart(engine.getState());
+  maybeDrawChart(engine.getState(), { force: true });
 });
 
 /* =========================================================================
@@ -1422,7 +1663,7 @@ async function bootstrap() {
 
   setViewMode(viewMode, { persist: false });
   resizeCanvases();
-  drawChart(engine.getState());
+  maybeDrawChart(engine.getState(), { force: true });
   engine.startClock();
 
   if (isRecoverableSession(savedSession)) {

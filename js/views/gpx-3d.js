@@ -116,22 +116,21 @@ export function createGpx3DView(container, callbacks = {}) {
           </button>
         </div>
 
-        <!-- Top Floating Telemetry Strip -->
-        <div class="absolute top-2.5 left-2.5 right-2.5 flex flex-wrap items-start justify-between gap-2 pointer-events-none z-10">
-          <div class="bg-slate-950/80 backdrop-blur-md border border-slate-700/70 rounded-xl px-3 py-1.5 max-w-[65%]">
-            <div class="text-[10px] font-bold uppercase tracking-wider text-slate-400">Trasa GPX</div>
-            <div id="gpxRouteTitle" class="text-xs sm:text-sm font-extrabold text-white truncate">Žádná trasa</div>
-            <div id="gpxRouteStats" class="text-[11px] font-semibold text-slate-300 tabular-nums">0.0 / 0.0 km • +0 m</div>
+        <!-- Top Floating Telemetry Strip (Compact single-row so rider marker stays clear) -->
+        <div class="absolute top-2 left-2 right-2 flex flex-nowrap items-center justify-between gap-1.5 pointer-events-none z-10">
+          <div class="min-w-0 flex-1 bg-slate-950/80 backdrop-blur-md border border-slate-700/70 rounded-xl px-2.5 py-1">
+            <div id="gpxRouteTitle" class="text-xs font-extrabold text-white truncate">Žádná trasa</div>
+            <div id="gpxRouteStats" class="text-[10px] font-semibold text-slate-300 tabular-nums truncate">0.0 / 0.0 km • +0 m</div>
           </div>
 
-          <div class="flex items-center gap-2">
-            <div id="gpxGradeBadge" class="bg-slate-950/85 backdrop-blur-md border border-slate-700 rounded-xl px-3 py-1.5 text-right tabular-nums">
-              <div class="text-[10px] font-bold uppercase tracking-wider text-slate-400">Sklon / Výška</div>
-              <div class="text-sm sm:text-base font-black text-emerald-400"><span id="gpxGradeVal">0.0 %</span> <span class="text-xs text-slate-400">• <span id="gpxEleVal">0 m</span></span></div>
+          <div class="flex items-center gap-1.5 shrink-0">
+            <div id="gpxGradeBadge" class="bg-slate-950/85 backdrop-blur-md border border-slate-700 rounded-xl px-2 py-1 text-right tabular-nums">
+              <div class="text-xs sm:text-sm font-black text-emerald-400 leading-none"><span id="gpxGradeVal">0.0 %</span></div>
+              <div class="text-[10px] font-semibold text-slate-400 mt-0.5"><span id="gpxEleVal">0 m</span></div>
             </div>
-            <div class="bg-slate-950/85 backdrop-blur-md border border-slate-700 rounded-xl px-3 py-1.5 text-right tabular-nums">
-              <div class="text-[10px] font-bold uppercase tracking-wider text-slate-400">Rychlost</div>
-              <div class="text-sm sm:text-base font-black text-sky-400"><span id="gpxSpeedVal">0.0</span> <span class="text-[10px] text-slate-400">km/h</span></div>
+            <div class="bg-slate-950/85 backdrop-blur-md border border-slate-700 rounded-xl px-2 py-1 text-right tabular-nums">
+              <div class="text-xs sm:text-sm font-black text-sky-400 leading-none"><span id="gpxSpeedVal">0.0</span></div>
+              <div class="text-[10px] font-semibold text-slate-400 mt-0.5">km/h</div>
             </div>
           </div>
         </div>
@@ -562,16 +561,16 @@ export function createGpx3DView(container, callbacks = {}) {
 
     if (grade > 9) {
       gradeBadge.className =
-        'bg-rose-950/90 backdrop-blur-md border border-rose-500 rounded-xl px-3 py-1.5 text-right tabular-nums';
-      gradeVal.parentElement.className = 'text-sm sm:text-base font-black text-rose-400';
+        'bg-rose-950/90 backdrop-blur-md border border-rose-500 rounded-xl px-2 py-1 text-right tabular-nums';
+      gradeVal.parentElement.className = 'text-xs sm:text-sm font-black text-rose-400 leading-none';
     } else if (grade > 5) {
       gradeBadge.className =
-        'bg-amber-950/90 backdrop-blur-md border border-amber-500 rounded-xl px-3 py-1.5 text-right tabular-nums';
-      gradeVal.parentElement.className = 'text-sm sm:text-base font-black text-amber-400';
+        'bg-amber-950/90 backdrop-blur-md border border-amber-500 rounded-xl px-2 py-1 text-right tabular-nums';
+      gradeVal.parentElement.className = 'text-xs sm:text-sm font-black text-amber-400 leading-none';
     } else {
       gradeBadge.className =
-        'bg-slate-950/85 backdrop-blur-md border border-slate-700 rounded-xl px-3 py-1.5 text-right tabular-nums';
-      gradeVal.parentElement.className = 'text-sm sm:text-base font-black text-emerald-400';
+        'bg-slate-950/85 backdrop-blur-md border border-slate-700 rounded-xl px-2 py-1 text-right tabular-nums';
+      gradeVal.parentElement.className = 'text-xs sm:text-sm font-black text-emerald-400 leading-none';
     }
 
     const routeDist = s.gpxRouteDistanceM ?? s.virtualDistanceM;

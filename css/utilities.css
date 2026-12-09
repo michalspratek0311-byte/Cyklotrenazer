@@ -58,6 +58,7 @@ canvas, video, svg {
 .flex-1 { flex: 1 1 0%; }
 .flex-col { flex-direction: column; }
 .flex-wrap { flex-wrap: wrap; }
+.flex-nowrap { flex-wrap: nowrap; }
 .shrink-0 { flex-shrink: 0; }
 
 .items-start { align-items: flex-start; }
@@ -103,15 +104,19 @@ canvas, video, svg {
 
 .inset-0 { inset: 0px; }
 .top-0 { top: 0px; }
+.top-2 { top: 0.5rem; }
 .top-2\.5 { top: 0.625rem; }
 .top-16 { top: 4rem; }
 .bottom-0 { bottom: 0px; }
 .bottom-2\.5 { bottom: 0.625rem; }
 .bottom-4 { bottom: 1rem; }
+.bottom-20 { bottom: 5rem; }
 .left-0 { left: 0px; }
 .left-1\/2 { left: 50%; }
+.left-2 { left: 0.5rem; }
 .left-2\.5 { left: 0.625rem; }
 .right-0 { right: 0px; }
+.right-2 { right: 0.5rem; }
 .right-2\.5 { right: 0.625rem; }
 
 .-translate-x-1\/2 { transform: translateX(-50%); }
@@ -127,6 +132,7 @@ canvas, video, svg {
 .w-5 { width: 1.25rem; }
 .w-14 { width: 3.5rem; }
 .w-full { width: 100%; }
+.min-w-\[44px\] { min-width: 44px; }
 .min-w-\[56px\] { min-width: 56px; }
 
 .max-w-sm { max-width: 24rem; }
@@ -150,6 +156,7 @@ canvas, video, svg {
 .h-56 { height: 14rem; }
 .h-64 { height: 16rem; }
 .h-full { height: 100%; }
+.min-h-\[44px\] { min-height: 44px; }
 .min-h-\[56px\] { min-height: 56px; }
 .min-h-screen { min-height: 100vh; }
 .max-h-48 { max-height: 12rem; }
@@ -204,7 +211,9 @@ canvas, video, svg {
 
 .bg-slate-400 { background-color: #94a3b8; }
 .bg-slate-500 { background-color: #64748b; }
+.bg-slate-700 { background-color: #334155; }
 .bg-slate-800 { background-color: #1e293b; }
+.bg-slate-800\/80 { background-color: rgba(30, 41, 59, 0.8); }
 .bg-slate-900 { background-color: #0f172a; }
 .bg-slate-900\/90 { background-color: rgba(15, 23, 42, 0.9); }
 .bg-slate-900\/95 { background-color: rgba(15, 23, 42, 0.95); }
@@ -217,6 +226,7 @@ canvas, video, svg {
 .bg-sky-400 { background-color: #38bdf8; }
 .bg-sky-500\/20 { background-color: rgba(14, 165, 233, 0.2); }
 .bg-sky-600 { background-color: #0284c7; }
+.bg-sky-700 { background-color: #0369a1; }
 .bg-sky-950\/90 { background-color: rgba(8, 47, 73, 0.9); }
 .bg-sky-950\/95 { background-color: rgba(8, 47, 73, 0.95); }
 
@@ -227,10 +237,13 @@ canvas, video, svg {
 .bg-emerald-400 { background-color: #34d399; }
 .bg-emerald-500 { background-color: #10b981; }
 .bg-emerald-600 { background-color: #059669; }
+.bg-emerald-700 { background-color: #047857; }
 .bg-emerald-600\/20 { background-color: rgba(5, 150, 105, 0.2); }
 .bg-emerald-600\/25 { background-color: rgba(5, 150, 105, 0.25); }
 .bg-emerald-900\/60 { background-color: rgba(6, 78, 59, 0.6); }
 .bg-emerald-950 { background-color: #022c22; }
+.bg-emerald-950\/90 { background-color: rgba(2, 44, 34, 0.9); }
+.bg-emerald-950\/95 { background-color: rgba(2, 44, 34, 0.95); }
 
 .bg-amber-400 { background-color: #fbbf24; }
 .bg-amber-500 { background-color: #f59e0b; }
@@ -309,18 +322,22 @@ canvas, video, svg {
 .border-indigo-500\/40 { border-color: rgba(99, 102, 241, 0.4); }
 .border-indigo-500\/60 { border-color: rgba(99, 102, 241, 0.6); }
 
+.border-emerald-400 { border-color: #34d399; }
 .border-emerald-500\/40 { border-color: rgba(16, 185, 129, 0.4); }
 .border-emerald-500\/50 { border-color: rgba(16, 185, 129, 0.5); }
+.border-emerald-500\/70 { border-color: rgba(16, 185, 129, 0.7); }
 .border-emerald-600\/60 { border-color: rgba(5, 150, 105, 0.6); }
 
 .border-amber-400 { border-color: #fbbf24; }
 .border-amber-500 { border-color: #f59e0b; }
 .border-amber-500\/40 { border-color: rgba(245, 158, 11, 0.4); }
+.border-amber-500\/50 { border-color: rgba(245, 158, 11, 0.5); }
 .border-amber-500\/70 { border-color: rgba(245, 158, 11, 0.7); }
 .border-amber-600\/50 { border-color: rgba(217, 119, 6, 0.5); }
 
 .border-rose-400 { border-color: #fb7185; }
 .border-rose-500 { border-color: #f43f5e; }
+.border-rose-500\/50 { border-color: rgba(244, 63, 94, 0.5); }
 .border-rose-500\/70 { border-color: rgba(244, 63, 94, 0.7); }
 .border-rose-800\/60 { border-color: rgba(159, 18, 57, 0.6); }
 
@@ -394,6 +411,7 @@ canvas, video, svg {
 
 .accent-emerald-500 { accent-color: #10b981; }
 .accent-sky-500 { accent-color: #0ea5e9; }
+.accent-amber-500 { accent-color: #f59e0b; }
 
 .transition {
   transition-property: color, background-color, border-color, text-decoration-color, fill, stroke, opacity, box-shadow, transform, filter, backdrop-filter;
@@ -430,16 +448,19 @@ canvas, video, svg {
 .hover\:bg-slate-800:hover { background-color: #1e293b; }
 .hover\:bg-slate-900:hover { background-color: #0f172a; }
 .hover\:bg-sky-500:hover { background-color: #0ea5e9; }
+.hover\:bg-sky-600:hover { background-color: #0284c7; }
 .hover\:bg-sky-500\/30:hover { background-color: rgba(14, 165, 233, 0.3); }
 .hover\:bg-indigo-500:hover { background-color: #6366f1; }
 .hover\:bg-indigo-600\/50:hover { background-color: rgba(79, 70, 229, 0.5); }
 .hover\:bg-emerald-500:hover { background-color: #10b981; }
+.hover\:bg-emerald-600:hover { background-color: #059669; }
 .hover\:bg-emerald-600\/30:hover { background-color: rgba(5, 150, 105, 0.3); }
 .hover\:bg-emerald-600\/35:hover { background-color: rgba(5, 150, 105, 0.35); }
 .hover\:bg-emerald-800\/70:hover { background-color: rgba(6, 95, 70, 0.7); }
 .hover\:bg-amber-500:hover { background-color: #f59e0b; }
 .hover\:bg-amber-500\/30:hover { background-color: rgba(245, 158, 11, 0.3); }
 .hover\:bg-rose-500:hover { background-color: #f43f5e; }
+.hover\:bg-rose-700:hover { background-color: #be123c; }
 .hover\:bg-rose-800:hover { background-color: #9f1239; }
 .hover\:bg-rose-900\/60:hover { background-color: rgba(136, 19, 55, 0.6); }
 .hover\:text-white:hover { color: #ffffff; }
