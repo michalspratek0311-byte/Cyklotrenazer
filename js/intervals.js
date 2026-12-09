@@ -243,18 +243,74 @@ export function buildTemplateWorkout(key, ftp = 250) {
   return { name, steps };
 }
 
+/**
+ * Pure parser for Intervals.icu /api/v1/athlete/{id} response.
+ * Extracts cycling FTP, CP, W' (kJ & J), LTHR and Max HR with safe fallbacks.
+ * @param {object} data
+ * @param {object} fallbacks
+ * @returns {{ ftp: number, cp: number, wPrimeKJ: number, wPrimeJ: number, lthr: number, maxHr: number }}
+ */
+export function parseAthleteProfile(data, fallbacks = {}) {
+  let ride = null;
+  if (Array.isArray(data?.sportSettings)) {
+    ride =
+      data.sportSettings.find(
+        (s) =>
+          Array.isArray(s?.types) &&
+          (s.types.includes('Ride') || s.types.includes('VirtualRide'))
+      ) || null;
+  } else if (data?.sportSettings && typeof data.sportSettings === 'object') {
+    ride = data.sportSettings.Ride || data.sportSettings.VirtualRide || null;
+  }
+
+  const rawFtp = ride?.ftp ?? data?.ftp ?? data?.icu_pm_ftp ?? fallbacks.ftp ?? 250;
+  const ftp = Math.max(80, Math.min(600, Math.round(Number(rawFtp) || 250)));
+
+  const rawCp = ride?.cp ?? data?.cp ?? data?.icu_pm_cp ?? fallbacks.cp ?? ftp;
+  const cp = Math.max(80, Math.min(600, Math.round(Number(rawCp) || ftp)));
+
+  const rawWPrime = ride?.w_prime ?? data?.w_prime ?? data?.icu_pm_w_prime;
+  let wPrimeKJ = fallbacks.wPrimeKJ ?? 20.0;
+  if (rawWPrime !== undefined && rawWPrime !== null && Number(rawWPrime) > 0) {
+    const val = Number(rawWPrime);
+    wPrimeKJ = val > 500 ? val / 1000 : val;
+  }
+  wPrimeKJ = Math.round(Math.max(5, Math.min(50, wPrimeKJ)) * 10) / 10;
+  const wPrimeJ = Math.round(wPrimeKJ * 1000);
+
+  const rawLthr = ride?.lthr ?? data?.lthr ?? fallbacks.lthr ?? 170;
+  const lthr = Math.max(100, Math.min(220, Math.round(Number(rawLthr) || 170)));
+
+  const rawMaxHr = ride?.max_hr ?? data?.max_hr ?? fallbacks.maxHr ?? 185;
+  const maxHr = Math.max(120, Math.min(225, Math.round(Number(rawMaxHr) || 185)));
+
+  return { ftp, cp, wPrimeKJ, wPrimeJ, lthr, maxHr };
+}
+
 export function loadSettings() {
   const defaults = {
     ftp: 250,
+    cp: 250,
+    wPrimeKJ: 20.0,
+    lthr: 170,
     maxHr: 185,
     athleteId: '0',
     apiKey: '',
     preRampSec: 1.5,
-    autoPauseEnabled: true
+    autoPauseEnabled: true,
+    smoothWindow: 3,
+    voiceCoachEnabled: true,
+    hydrationReminderMin: 15,
+    viewMode: 'road'
   };
   try {
     const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}');
     if (saved.ftp) defaults.ftp = Number(saved.ftp);
+    defaults.cp = saved.cp ? Number(saved.cp) : defaults.ftp;
+    if (saved.wPrimeKJ !== undefined && Number.isFinite(Number(saved.wPrimeKJ))) {
+      defaults.wPrimeKJ = Math.round(Math.max(5, Math.min(50, Number(saved.wPrimeKJ))) * 10) / 10;
+    }
+    if (saved.lthr) defaults.lthr = Number(saved.lthr);
     if (saved.maxHr) defaults.maxHr = Number(saved.maxHr);
     if (saved.athleteId !== undefined) defaults.athleteId = saved.athleteId;
     if (saved.apiKey) defaults.apiKey = saved.apiKey;
@@ -264,27 +320,93 @@ export function loadSettings() {
     if (typeof saved.autoPauseEnabled === 'boolean') {
       defaults.autoPauseEnabled = saved.autoPauseEnabled;
     }
+    if ([1, 3, 10].includes(Number(saved.smoothWindow))) {
+      defaults.smoothWindow = Number(saved.smoothWindow);
+    }
+    if (typeof saved.voiceCoachEnabled === 'boolean') {
+      defaults.voiceCoachEnabled = saved.voiceCoachEnabled;
+    }
+    if (saved.hydrationReminderMin !== undefined && Number.isFinite(Number(saved.hydrationReminderMin))) {
+      defaults.hydrationReminderMin = Math.max(0, Math.min(120, Math.round(Number(saved.hydrationReminderMin))));
+    }
+    if (saved.viewMode === 'road' || saved.viewMode === 'pro') {
+      defaults.viewMode = saved.viewMode;
+    }
   } catch (e) {}
   return defaults;
 }
 
-export function saveSettings({ ftp, maxHr, athleteId, apiKey, preRampSec, autoPauseEnabled }) {
+export function saveSettings({
+  ftp,
+  cp,
+  wPrimeKJ,
+  lthr,
+  maxHr,
+  athleteId,
+  apiKey,
+  preRampSec,
+  autoPauseEnabled,
+  smoothWindow,
+  voiceCoachEnabled,
+  hydrationReminderMin,
+  viewMode
+}) {
   const preRampRaw =
     preRampSec !== undefined && preRampSec !== '' && Number.isFinite(Number(preRampSec))
       ? Number(preRampSec)
       : 1.5;
+  const normFtp = Math.max(80, Math.min(600, Number(ftp) || 250));
+  const normCp =
+    cp !== undefined && cp !== '' && Number.isFinite(Number(cp))
+      ? Math.max(80, Math.min(600, Math.round(Number(cp))))
+      : normFtp;
+  const normWPrime =
+    wPrimeKJ !== undefined && wPrimeKJ !== '' && Number.isFinite(Number(wPrimeKJ))
+      ? Math.round(Math.max(5, Math.min(50, Number(wPrimeKJ))) * 10) / 10
+      : 20.0;
+  const normLthr =
+    lthr !== undefined && lthr !== '' && Number.isFinite(Number(lthr))
+      ? Math.max(100, Math.min(220, Math.round(Number(lthr))))
+      : 170;
+  const normSmooth = [1, 3, 10].includes(Number(smoothWindow)) ? Number(smoothWindow) : 3;
+  const normHydration =
+    hydrationReminderMin !== undefined &&
+    hydrationReminderMin !== '' &&
+    Number.isFinite(Number(hydrationReminderMin))
+      ? Math.max(0, Math.min(120, Math.round(Number(hydrationReminderMin))))
+      : 15;
+
   const normalized = {
-    ftp: Math.max(80, Math.min(600, Number(ftp) || 250)),
+    ftp: normFtp,
+    cp: normCp,
+    wPrimeKJ: normWPrime,
+    lthr: normLthr,
     maxHr: Math.max(120, Math.min(225, Number(maxHr) || 185)),
     athleteId: String(athleteId ?? '0').trim() || '0',
     apiKey: String(apiKey ?? '').trim(),
     preRampSec: Math.round(Math.max(0, Math.min(3, preRampRaw)) * 10) / 10,
-    autoPauseEnabled: autoPauseEnabled === undefined ? true : Boolean(autoPauseEnabled)
+    autoPauseEnabled: autoPauseEnabled === undefined ? true : Boolean(autoPauseEnabled),
+    smoothWindow: normSmooth,
+    voiceCoachEnabled: voiceCoachEnabled === undefined ? true : Boolean(voiceCoachEnabled),
+    hydrationReminderMin: normHydration,
+    viewMode: viewMode === 'pro' ? 'pro' : 'road'
   };
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(normalized));
   } catch (e) {}
   return normalized;
+}
+
+export async function fetchAthleteProfile(athleteId = '0', apiKey) {
+  const url = `https://intervals.icu/api/v1/athlete/${encodeURIComponent(athleteId || '0')}`;
+  const res = await fetch(url, {
+    headers: { Authorization: 'Basic ' + btoa('API_KEY:' + apiKey) }
+  });
+  if (!res.ok) {
+    throw new Error(`HTTP ${res.status} (${res.statusText})`);
+  }
+  const data = await res.json();
+  return parseAthleteProfile(data);
 }
 
 export async function fetchIntervalsWorkouts({ athleteId = '0', apiKey, range = 'today' }) {

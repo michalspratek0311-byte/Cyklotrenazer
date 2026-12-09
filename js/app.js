@@ -1,7 +1,16 @@
-import { ensureAudio, playBeep, toggleMute as toggleAudioMute } from './audio.js';
+import {
+  ensureAudio,
+  formatNextBlockAnnouncement,
+  playBeep,
+  playHydrationTone,
+  setVoiceCoachEnabled,
+  speak,
+  toggleMute as toggleAudioMute
+} from './audio.js';
 import { BleFtmsController } from './ble-ftms.js';
 import {
   buildTemplateWorkout,
+  fetchAthleteProfile,
   fetchIntervalsWorkouts,
   formatDateYMD,
   loadSettings,
@@ -22,11 +31,17 @@ import {
   saveActiveSession
 } from './storage.js';
 import { createRoad25DView } from './views/road25d.js';
+import { createProHudView } from './views/pro-hud.js';
 
 const engine = new WorkoutEngine();
 const ble = new BleFtmsController();
 const roadCanvas = document.getElementById('roadCanvas');
 const roadView = createRoad25DView(roadCanvas);
+const proHudView = createProHudView(document.getElementById('proHudSection'), {
+  onCycleSmooth: () => engine.cyclePowerSmoothing(),
+  onAdjustBias: (delta) => engine.adjustBias(delta),
+  onAdjustSlope: (delta) => engine.adjustSlope(delta)
+});
 const chartCanvas = document.getElementById('chartCanvas');
 const chartCtx = chartCanvas.getContext('2d');
 
@@ -35,6 +50,7 @@ let intervalsRange = 'today';
 let lastSavedSessionSec = -1;
 let pendingRecoverySession = null;
 let suppressSessionClear = false;
+let pipWindow = null;
 
 /* =========================================================================
    UI HELPERS
@@ -76,17 +92,22 @@ function resizeCanvases() {
   chartCanvas.height = chartCont.clientHeight;
 }
 
-function setViewMode(mode) {
-  viewMode = mode;
-  roadView.setActive(mode === 'road');
+function setViewMode(mode, { persist = true } = {}) {
+  viewMode = mode === 'pro' ? 'pro' : 'road';
+  roadView.setActive(viewMode === 'road');
+
   const roadSec = document.getElementById('roadSection');
+  const hudGrid = document.getElementById('hudGrid');
+  const proHudSec = document.getElementById('proHudSection');
   const chartCont = document.getElementById('chartContainer');
   const btnRoad = document.getElementById('btnViewRoad');
   const btnPro = document.getElementById('btnViewPro');
 
-  if (mode === 'road') {
+  if (viewMode === 'road') {
     roadSec.classList.remove('hidden');
-    chartCont.classList.remove('h-48', 'sm:h-64');
+    hudGrid.classList.remove('hidden');
+    proHudSec.classList.add('hidden');
+    chartCont.classList.remove('h-36', 'sm:h-48');
     chartCont.classList.add('h-28', 'sm:h-36');
     btnRoad.classList.add('bg-sky-600', 'text-white');
     btnRoad.classList.remove('text-slate-300');
@@ -94,13 +115,20 @@ function setViewMode(mode) {
     btnPro.classList.add('text-slate-300');
   } else {
     roadSec.classList.add('hidden');
+    hudGrid.classList.add('hidden');
+    proHudSec.classList.remove('hidden');
     chartCont.classList.remove('h-28', 'sm:h-36');
-    chartCont.classList.add('h-48', 'sm:h-64');
+    chartCont.classList.add('h-36', 'sm:h-48');
     btnPro.classList.add('bg-sky-600', 'text-white');
     btnPro.classList.remove('text-slate-300');
     btnRoad.classList.remove('bg-sky-600', 'text-white');
     btnRoad.classList.add('text-slate-300');
   }
+
+  if (persist) {
+    persistSettings();
+  }
+
   setTimeout(() => {
     resizeCanvases();
     drawChart(engine.getState());
@@ -246,12 +274,85 @@ function updateStatusIndicators(s) {
 }
 
 /* =========================================================================
+   DOCUMENT PICTURE-IN-PICTURE
+   ========================================================================= */
+function updatePiP(s) {
+  if (!pipWindow || pipWindow.closed) return;
+  const doc = pipWindow.document;
+  const pwrEl = doc.getElementById('pipPower');
+  const tgtEl = doc.getElementById('pipTarget');
+  const hrEl = doc.getElementById('pipHr');
+  const wpEl = doc.getElementById('pipWPrime');
+  const remEl = doc.getElementById('pipRem');
+  if (!pwrEl) return;
+
+  pwrEl.textContent = `${s.displayPower} W`;
+  const sign = s.slopePercent >= 0 ? '+' : '';
+  tgtEl.textContent =
+    s.controlMode === 'SLOPE'
+      ? `Sklon ${sign}${s.slopePercent.toFixed(1)} % (Ref ${s.targetWatts} W)`
+      : `Cíl ${s.targetWatts} W (${s.intensityBias} %)`;
+  hrEl.textContent = s.hr > 0 ? `${s.hr} BPM` : '-- BPM';
+  wpEl.textContent = `W' ${s.wPrimeBalKJ.toFixed(1)} kJ (${s.wPrimeBalPct} %)`;
+  remEl.textContent = formatMMSS(Math.ceil(s.stepRemainingSec));
+}
+
+async function togglePiPWindow() {
+  if (!('documentPictureInPicture' in window)) return;
+  if (pipWindow && !pipWindow.closed) {
+    pipWindow.close();
+    pipWindow = null;
+    return;
+  }
+
+  try {
+    pipWindow = await window.documentPictureInPicture.requestWindow({
+      width: 340,
+      height: 210
+    });
+    const doc = pipWindow.document;
+    doc.head.innerHTML = `
+      <title>Garáž Cockpit PiP</title>
+      <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, -apple-system, sans-serif; }
+        body { background: #020617; color: #f8fafc; padding: 12px; display: flex; flex-direction: column; gap: 10px; }
+        .row { display: flex; justify-content: space-between; align-items: baseline; }
+        .pwr { font-size: 42px; font-weight: 900; font-variant-numeric: tabular-nums; line-height: 1; }
+        .rem { font-size: 28px; font-weight: 900; color: #38bdf8; font-variant-numeric: tabular-nums; }
+        .tgt { font-size: 13px; font-weight: 700; color: #fbbf24; }
+        .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+        .card { background: #0f172a; border: 1px solid #1e293b; border-radius: 10px; padding: 8px 10px; font-size: 13px; font-weight: 800; font-variant-numeric: tabular-nums; }
+        .hr { color: #fb7185; }
+        .wp { color: #34d399; }
+      </style>
+    `;
+    doc.body.innerHTML = `
+      <div class="row">
+        <div id="pipPower" class="pwr">0 W</div>
+        <div id="pipRem" class="rem">00:00</div>
+      </div>
+      <div id="pipTarget" class="tgt">Cíl 150 W</div>
+      <div class="grid">
+        <div id="pipHr" class="card hr">-- BPM</div>
+        <div id="pipWPrime" class="card wp">W' 20.0 kJ (100 %)</div>
+      </div>
+    `;
+    pipWindow.addEventListener('pagehide', () => {
+      pipWindow = null;
+    });
+    updatePiP(engine.getState());
+  } catch (err) {
+    showToast('Nelze otevřít okno PiP.');
+  }
+}
+
+/* =========================================================================
    HUD & PROFILE CHART RENDERING
    ========================================================================= */
 function updateHUD(s) {
   const ftpPct = Math.round((s.displayPower / s.ftp) * 100);
 
-  // Power & Zone
+  // Power & Zone (Road view HUD)
   document.getElementById('hudPower').textContent = s.displayPower;
   document.getElementById('hudFtpPct').textContent = `${ftpPct} % FTP`;
   document.getElementById('hudZoneLabel').textContent = s.zone.name;
@@ -293,18 +394,29 @@ function updateHUD(s) {
     }
   }
 
-  // Totals
+  // Totals & Chart stats
   document.getElementById('hudSpeed').textContent = s.speedKmh.toFixed(1);
   document.getElementById('hudElapsed').textContent = formatMMSS(s.elapsedSec);
   document.getElementById('hudTotalRem').textContent = formatMMSS(Math.ceil(s.totalRemainingSec));
   document.getElementById('hudDist').textContent = `${s.distanceKm.toFixed(1)} km`;
   document.getElementById('hudAvgPower').textContent = `${s.avgPower} W`;
   document.getElementById('hudNP').textContent = `${s.np} W`;
+  document.getElementById('hudTSS').textContent = s.tss.toFixed(1);
+  const wPrimeEl = document.getElementById('hudWPrimePct');
+  wPrimeEl.textContent = `${s.wPrimeBalPct} %`;
+  wPrimeEl.className =
+    s.wPrimeBalPct < 20
+      ? 'text-rose-400'
+      : s.wPrimeBalPct < 40
+        ? 'text-amber-400'
+        : 'text-emerald-400';
 
   updateStartPauseUI(s);
   updateControlModeUI(s);
   updateSimUI(s);
   updateStatusIndicators(s);
+  proHudView.render(s);
+  updatePiP(s);
 }
 
 function drawChart(s) {
@@ -418,28 +530,97 @@ function drawChart(s) {
 function applySavedSettings() {
   const cfg = loadSettings();
   document.getElementById('inpFtp').value = cfg.ftp;
+  document.getElementById('inpCp').value = cfg.cp;
+  document.getElementById('inpWPrime').value = cfg.wPrimeKJ.toFixed(1);
+  document.getElementById('inpLthr').value = cfg.lthr;
   document.getElementById('inpMaxHr').value = cfg.maxHr;
   document.getElementById('inpAthleteId').value = cfg.athleteId;
   document.getElementById('inpApiKey').value = cfg.apiKey;
   document.getElementById('inpPreRamp').value = cfg.preRampSec;
+  document.getElementById('inpHydration').value = cfg.hydrationReminderMin;
   document.getElementById('inpAutoPause').checked = cfg.autoPauseEnabled;
-  engine.setAthleteConfig({ ftp: cfg.ftp, maxHr: cfg.maxHr });
-  engine.setTrainingConfig({ preRampSec: cfg.preRampSec, autoPauseEnabled: cfg.autoPauseEnabled });
+  document.getElementById('inpVoiceCoach').checked = cfg.voiceCoachEnabled;
+
+  setVoiceCoachEnabled(cfg.voiceCoachEnabled);
+  engine.setAthleteConfig({
+    ftp: cfg.ftp,
+    cp: cfg.cp,
+    wPrimeKJ: cfg.wPrimeKJ,
+    lthr: cfg.lthr,
+    maxHr: cfg.maxHr
+  });
+  engine.setTrainingConfig({
+    preRampSec: cfg.preRampSec,
+    autoPauseEnabled: cfg.autoPauseEnabled,
+    hydrationReminderMin: cfg.hydrationReminderMin,
+    smoothWindow: cfg.smoothWindow
+  });
+  viewMode = cfg.viewMode;
 }
 
 function persistSettings() {
   const cfg = saveSettings({
     ftp: document.getElementById('inpFtp').value,
+    cp: document.getElementById('inpCp').value,
+    wPrimeKJ: document.getElementById('inpWPrime').value,
+    lthr: document.getElementById('inpLthr').value,
     maxHr: document.getElementById('inpMaxHr').value,
     athleteId: document.getElementById('inpAthleteId').value,
     apiKey: document.getElementById('inpApiKey').value,
     preRampSec: document.getElementById('inpPreRamp').value,
-    autoPauseEnabled: document.getElementById('inpAutoPause').checked
+    hydrationReminderMin: document.getElementById('inpHydration').value,
+    autoPauseEnabled: document.getElementById('inpAutoPause').checked,
+    voiceCoachEnabled: document.getElementById('inpVoiceCoach').checked,
+    smoothWindow: engine.smoothWindow,
+    viewMode
   });
   document.getElementById('inpPreRamp').value = cfg.preRampSec;
-  engine.setAthleteConfig({ ftp: cfg.ftp, maxHr: cfg.maxHr });
-  engine.setTrainingConfig({ preRampSec: cfg.preRampSec, autoPauseEnabled: cfg.autoPauseEnabled });
+  document.getElementById('inpWPrime').value = cfg.wPrimeKJ.toFixed(1);
+  setVoiceCoachEnabled(cfg.voiceCoachEnabled);
+  engine.setAthleteConfig({
+    ftp: cfg.ftp,
+    cp: cfg.cp,
+    wPrimeKJ: cfg.wPrimeKJ,
+    lthr: cfg.lthr,
+    maxHr: cfg.maxHr
+  });
+  engine.setTrainingConfig({
+    preRampSec: cfg.preRampSec,
+    autoPauseEnabled: cfg.autoPauseEnabled,
+    hydrationReminderMin: cfg.hydrationReminderMin
+  });
   return cfg;
+}
+
+async function handleFetchProfile() {
+  const cfg = persistSettings();
+  if (!cfg.apiKey) {
+    showToast('Nejprve zadej API klíč v okně Tréninky (Intervals.icu).', 4000);
+    return;
+  }
+  const btn = document.getElementById('btnFetchProfile');
+  const prevText = btn.textContent;
+  btn.textContent = 'Načítám...';
+  btn.disabled = true;
+
+  try {
+    const profile = await fetchAthleteProfile(cfg.athleteId, cfg.apiKey);
+    document.getElementById('inpFtp').value = profile.ftp;
+    document.getElementById('inpCp').value = profile.cp;
+    document.getElementById('inpWPrime').value = profile.wPrimeKJ.toFixed(1);
+    document.getElementById('inpLthr').value = profile.lthr;
+    document.getElementById('inpMaxHr').value = profile.maxHr;
+    persistSettings();
+    showToast(
+      `Profil načten: FTP ${profile.ftp} W, CP ${profile.cp} W, W' ${profile.wPrimeKJ.toFixed(1)} kJ`,
+      4500
+    );
+  } catch (err) {
+    showToast(`Chyba načtení profilu: ${err.message}`, 4500);
+  } finally {
+    btn.textContent = prevText;
+    btn.disabled = false;
+  }
 }
 
 function setIntervalsRange(range) {
@@ -566,6 +747,10 @@ engine.addEventListener('state-change', (e) => {
   }
 });
 
+engine.addEventListener('smoothing-change', () => {
+  persistSettings();
+});
+
 engine.addEventListener('workout-loaded', (e) => {
   document.getElementById('headerWorkoutName').textContent = e.detail.name;
 });
@@ -608,6 +793,7 @@ engine.addEventListener('workout-pause', () => {
 
 engine.addEventListener('auto-pause', () => {
   playBeep(440, 200);
+  speak('Auto pauza.', { priority: true });
   showToast('Auto-Pauza aktivní – začni šlapat pro pokračování');
   if (engine.elapsedSec > 10) {
     saveActiveSession(engine.exportSessionState());
@@ -616,12 +802,26 @@ engine.addEventListener('auto-pause', () => {
 
 engine.addEventListener('auto-resume', () => {
   playBeep(880, 150);
+  speak('Pokračujeme.', { priority: true });
   showToast('Soft Resume – plynulý návrat odporu (4 s)');
+});
+
+engine.addEventListener('voice-cue', (e) => {
+  if (e.detail?.kind === 'next-block') {
+    speak(formatNextBlockAnnouncement(e.detail));
+  }
+});
+
+engine.addEventListener('hydration-reminder', () => {
+  playHydrationTone();
+  speak('Čas se napít.');
+  showToast('💧 Čas se napít!', 4000);
 });
 
 engine.addEventListener('workout-finish', () => {
   ble.releaseWakeLock();
   playBeep(1100, 400);
+  speak('Trénink dokončen. Skvělá práce.', { priority: true });
   showToast('Trénink dokončen! Skvělá práce 🎉', 5000);
   if (ble.hasControlChar) {
     ble.sendStop();
@@ -706,6 +906,12 @@ ble.addEventListener('hr-data', (e) => {
 document.getElementById('btnViewRoad').addEventListener('click', () => setViewMode('road'));
 document.getElementById('btnViewPro').addEventListener('click', () => setViewMode('pro'));
 
+if ('documentPictureInPicture' in window) {
+  const btnPiP = document.getElementById('btnPiP');
+  btnPiP.classList.remove('hidden');
+  btnPiP.addEventListener('click', togglePiPWindow);
+}
+
 document.getElementById('btnMute').addEventListener('click', () => {
   const muted = toggleAudioMute();
   document.getElementById('btnMute').textContent = muted ? '🔇' : '🔊';
@@ -782,6 +988,7 @@ document.querySelectorAll('[data-intervals-range]').forEach((btn) => {
 });
 
 document.getElementById('btnFetchIntervals').addEventListener('click', handleFetchIntervals);
+document.getElementById('btnFetchProfile').addEventListener('click', handleFetchProfile);
 
 document.querySelectorAll('[data-template]').forEach((btn) => {
   btn.addEventListener('click', () => {
@@ -798,10 +1005,11 @@ document.getElementById('btnDisconnectTrainer').addEventListener('click', () => 
 document.getElementById('btnConnectHR').addEventListener('click', () => ble.connectHR());
 document.getElementById('btnClearBleLog').addEventListener('click', clearBleLog);
 
-document.getElementById('inpFtp').addEventListener('change', persistSettings);
-document.getElementById('inpMaxHr').addEventListener('change', persistSettings);
-document.getElementById('inpPreRamp').addEventListener('change', persistSettings);
-document.getElementById('inpAutoPause').addEventListener('change', persistSettings);
+['inpFtp', 'inpCp', 'inpWPrime', 'inpLthr', 'inpMaxHr', 'inpPreRamp', 'inpHydration', 'inpAutoPause', 'inpVoiceCoach'].forEach(
+  (id) => {
+    document.getElementById(id).addEventListener('change', persistSettings);
+  }
+);
 
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible' && engine.isRunning) {
@@ -841,6 +1049,7 @@ async function bootstrap() {
   engine.loadWorkout(name, steps);
   suppressSessionClear = false;
 
+  setViewMode(viewMode, { persist: false });
   resizeCanvases();
   drawChart(engine.getState());
   engine.startClock();

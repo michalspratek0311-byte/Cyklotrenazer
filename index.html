@@ -25,9 +25,14 @@
     <div class="flex items-center gap-1.5 sm:gap-2 flex-wrap">
       <!-- View Mode Toggle -->
       <div class="flex bg-slate-800 p-0.5 rounded-xl border border-slate-700">
-        <button id="btnViewRoad" class="px-2.5 py-1.5 text-xs font-bold rounded-lg bg-sky-600 text-white transition">Road + HUD</button>
-        <button id="btnViewPro" class="px-2.5 py-1.5 text-xs font-bold rounded-lg text-slate-300 hover:text-white transition">Data Pro</button>
+        <button id="btnViewRoad" class="px-2.5 py-1.5 text-xs font-bold rounded-lg bg-sky-600 text-white transition">Silnice</button>
+        <button id="btnViewPro" class="px-2.5 py-1.5 text-xs font-bold rounded-lg text-slate-300 hover:text-white transition">Pro HUD</button>
       </div>
+
+      <!-- Document Picture-in-Picture (hidden if unsupported) -->
+      <button id="btnPiP" title="Otevřít plovoucí okno (Picture-in-Picture)" class="hidden px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-bold text-slate-200 transition">
+        PiP
+      </button>
 
       <!-- Wake Lock Indicator -->
       <div id="wakeLockBadge" title="Zámek obrazovky (Wake Lock)" class="hidden sm:flex items-center gap-1 px-2 py-1.5 rounded-xl bg-slate-800 border border-slate-700 text-[11px] font-semibold text-slate-400">
@@ -196,6 +201,9 @@
 
     </section>
 
+    <!-- PRO DATA HUD (Hidden in Silnice Mode) -->
+    <section id="proHudSection" class="hidden"></section>
+
     <!-- LIVE WORKOUT PROFILE CHART -->
     <section id="chartSection" class="rounded-2xl bg-slate-900 border border-slate-800 p-2.5 flex flex-col gap-1.5 shadow-lg">
       <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -203,9 +211,11 @@
           <span class="text-slate-400">Čas: <strong id="hudElapsed" class="text-white">00:00</strong></span>
           <span class="text-slate-400">Zbývá: <strong id="hudTotalRem" class="text-white">00:00</strong></span>
         </div>
-        <div class="flex items-center gap-3 tabular-nums">
+        <div class="flex items-center gap-3 tabular-nums flex-wrap">
           <span class="text-slate-400">Ø W: <strong id="hudAvgPower" class="text-sky-400">0</strong></span>
           <span class="text-slate-400">NP: <strong id="hudNP" class="text-indigo-400">0</strong></span>
+          <span class="text-slate-400">TSS: <strong id="hudTSS" class="text-amber-300">0.0</strong></span>
+          <span class="text-slate-400">W'bal: <strong id="hudWPrimePct" class="text-emerald-400">100 %</strong></span>
           <span class="text-slate-400 hidden sm:inline">Vzdál.: <strong id="hudDist" class="text-emerald-400">0.0 km</strong></span>
         </div>
       </div>
@@ -364,11 +374,28 @@
 
         <!-- Athlete Settings -->
         <div class="p-3.5 rounded-xl bg-slate-950 border border-slate-800 space-y-3">
-          <h3 class="text-xs font-extrabold uppercase tracking-wider text-slate-400">Profil jezdce & ERG chování (uloženo lokálně)</h3>
-          <div class="grid grid-cols-2 gap-3">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h3 class="text-xs font-extrabold uppercase tracking-wider text-slate-400">Profil jezdce & Koučink (uloženo lokálně)</h3>
+            <button id="btnFetchProfile" class="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold transition">
+              Načíst z Intervals.icu
+            </button>
+          </div>
+          <div class="grid grid-cols-2 sm:grid-cols-3 gap-3">
             <div>
               <label class="block text-[11px] text-slate-400 mb-1">FTP (W)</label>
               <input id="inpFtp" type="number" min="80" max="600" value="250" class="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-sm font-bold text-white" />
+            </div>
+            <div>
+              <label class="block text-[11px] text-slate-400 mb-1">CP (W)</label>
+              <input id="inpCp" type="number" min="80" max="600" value="250" class="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-sm font-bold text-white" />
+            </div>
+            <div>
+              <label class="block text-[11px] text-slate-400 mb-1">W' (kJ)</label>
+              <input id="inpWPrime" type="number" min="5" max="50" step="0.5" value="20.0" class="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-sm font-bold text-white" />
+            </div>
+            <div>
+              <label class="block text-[11px] text-slate-400 mb-1">LTHR (BPM)</label>
+              <input id="inpLthr" type="number" min="100" max="220" value="170" class="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-sm font-bold text-white" />
             </div>
             <div>
               <label class="block text-[11px] text-slate-400 mb-1">Max tep (BPM)</label>
@@ -378,10 +405,20 @@
               <label class="block text-[11px] text-slate-400 mb-1">ERG Pre-ramp (0–3 s)</label>
               <input id="inpPreRamp" type="number" min="0" max="3" step="0.5" value="1.5" class="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-sm font-bold text-white" />
             </div>
+            <div>
+              <label class="block text-[11px] text-slate-400 mb-1">Hydratace (min, 0=vyp)</label>
+              <input id="inpHydration" type="number" min="0" max="120" step="5" value="15" class="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-sm font-bold text-white" />
+            </div>
             <div class="flex items-end pb-1.5">
-              <label class="flex items-center gap-2.5 cursor-pointer text-xs font-bold text-slate-200 select-none">
+              <label class="flex items-center gap-2 cursor-pointer text-xs font-bold text-slate-200 select-none">
                 <input id="inpAutoPause" type="checkbox" checked class="w-5 h-5 rounded accent-emerald-500" />
-                <span>Auto-Pause (0 RPM / 3 s)</span>
+                <span>Auto-Pause (3 s)</span>
+              </label>
+            </div>
+            <div class="flex items-end pb-1.5">
+              <label class="flex items-center gap-2 cursor-pointer text-xs font-bold text-slate-200 select-none">
+                <input id="inpVoiceCoach" type="checkbox" checked class="w-5 h-5 rounded accent-sky-500" />
+                <span>Hlasový koučink (CZ)</span>
               </label>
             </div>
           </div>
