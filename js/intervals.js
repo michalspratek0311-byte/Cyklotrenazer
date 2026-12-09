@@ -1,0 +1,296 @@
+export const STORAGE_KEY = 'garaz_cockpit_cfg';
+
+/**
+ * Formats Date as YYYY-MM-DD in local time.
+ * @param {Date} d
+ * @returns {string}
+ */
+export function formatDateYMD(d) {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+/**
+ * Pure parser for Intervals.icu workout_doc JSON (including nested reps and ramps).
+ * @param {object} doc
+ * @param {number} defaultFtp
+ * @returns {Array<{ duration: number, startWatts: number, endWatts: number, isRamp: boolean, text: string, cadence: any }>}
+ */
+export function parseIntervalsWorkoutDoc(doc, defaultFtp = 250) {
+  if (!doc || !Array.isArray(doc.steps)) return [];
+  const ftp = doc.ftp || defaultFtp;
+  const flat = [];
+
+  function resolvePowerVal(val, units) {
+    if (val == null) return Math.round(ftp * 0.6);
+    if (units === 'w' || units === 'W') return Math.round(val);
+    // Default %ftp (can be 0.75 or 75)
+    return val > 3 ? Math.round((val / 100) * ftp) : Math.round(val * ftp);
+  }
+
+  function walk(steps) {
+    for (const s of steps) {
+      if (s.reps && Array.isArray(s.steps)) {
+        for (let r = 0; r < s.reps; r++) walk(s.steps);
+        continue;
+      }
+      const dur = Number(s.duration) || 60;
+      const p = s.power || {};
+      const units = p.units || '%ftp';
+      let startW;
+      let endW;
+      let isRamp = false;
+
+      if (p.start != null && p.end != null) {
+        const w1 = resolvePowerVal(p.start, units);
+        const w2 = resolvePowerVal(p.end, units);
+        if (s.ramp) {
+          startW = w1;
+          endW = w2;
+          isRamp = true;
+        } else {
+          startW = endW = Math.round((w1 + w2) / 2);
+        }
+      } else if (p.value != null) {
+        startW = endW = resolvePowerVal(p.value, units);
+      } else {
+        startW = endW = Math.round(ftp * 0.6);
+      }
+
+      let cad = null;
+      if (s.cadence) {
+        cad = s.cadence.value || (s.cadence.start ? `${s.cadence.start}-${s.cadence.end}` : null);
+      }
+
+      flat.push({
+        duration: dur,
+        startWatts: startW,
+        endWatts: endW,
+        isRamp,
+        text: s.text || (isRamp ? 'Rampa' : `${Math.round((startW / ftp) * 100)} % FTP`),
+        cadence: cad
+      });
+    }
+  }
+
+  walk(doc.steps);
+  return flat;
+}
+
+function decodeXmlEntities(str) {
+  return String(str)
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&amp;/g, '&');
+}
+
+function parseAttributes(attrString) {
+  const attrs = {};
+  const attrRe = /([A-Za-z_][A-Za-z0-9_:-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
+  let m;
+  while ((m = attrRe.exec(attrString)) !== null) {
+    attrs[m[1]] = decodeXmlEntities(m[2] !== undefined ? m[2] : m[3]);
+  }
+  return attrs;
+}
+
+/**
+ * Pure JS parser for Zwift .ZWO XML files without DOMParser (Node.js + browser compatible).
+ * @param {string} xmlText
+ * @param {number} ftp
+ * @param {string} fallbackName
+ * @returns {{ name: string, steps: Array<{ duration: number, startWatts: number, endWatts: number, isRamp: boolean, text: string, cadence: string|null }> }}
+ */
+export function parseZwoXml(xmlText, ftp = 250, fallbackName = 'ZWO Workout') {
+  const cleaned = String(xmlText || '').replace(/<!--[\s\S]*?-->/g, '');
+  const nameMatch = cleaned.match(/<name\b[^>]*>([\s\S]*?)<\/name>/i);
+  const parsedName = nameMatch ? decodeXmlEntities(nameMatch[1].trim()) : '';
+  const name = parsedName || fallbackName;
+
+  const workoutMatch = cleaned.match(/<workout\b[^>]*>([\s\S]*?)<\/workout>/i);
+  if (!workoutMatch) {
+    throw new Error('Chybí element <workout>');
+  }
+
+  const body = workoutMatch[1];
+  const steps = [];
+
+  // Match direct workout step elements (self-closing or with inner content such as <textevent>)
+  const elemRe = /<(Warmup|Cooldown|Ramp|SteadyState|FreeRide|IntervalsT)\b([^>]*?)(?:\/>|>([\s\S]*?)<\/\1>)/g;
+  let match;
+  while ((match = elemRe.exec(body)) !== null) {
+    const tag = match[1];
+    const attrs = parseAttributes(match[2]);
+    const inner = match[3] || '';
+
+    const dur = Number(attrs.Duration) || 60;
+    let text = tag;
+    const textEventMatch = inner.match(/<textevent\b([^>]*?)(?:\/>|>[\s\S]*?<\/textevent>)/i);
+    if (textEventMatch) {
+      const teAttrs = parseAttributes(textEventMatch[1]);
+      if (teAttrs.message) text = teAttrs.message;
+    }
+
+    if (tag === 'Warmup' || tag === 'Cooldown' || tag === 'Ramp') {
+      const pLo = Number(attrs.PowerLow) || 0.5;
+      const pHi = Number(attrs.PowerHigh) || 0.75;
+      steps.push({
+        duration: dur,
+        startWatts: Math.round(pLo * ftp),
+        endWatts: Math.round(pHi * ftp),
+        isRamp: true,
+        text,
+        cadence: attrs.Cadence || null
+      });
+    } else if (tag === 'SteadyState' || tag === 'FreeRide') {
+      const p = Number(attrs.Power) || 0.65;
+      const w = Math.round(p * ftp);
+      steps.push({
+        duration: dur,
+        startWatts: w,
+        endWatts: w,
+        isRamp: false,
+        text,
+        cadence: attrs.Cadence || null
+      });
+    } else if (tag === 'IntervalsT') {
+      const reps = Number(attrs.Repeat) || 1;
+      const onDur = Number(attrs.OnDuration) || 30;
+      const offDur = Number(attrs.OffDuration) || 30;
+      const onW = Math.round((Number(attrs.OnPower) || 1.1) * ftp);
+      const offW = Math.round((Number(attrs.OffPower) || 0.55) * ftp);
+      for (let i = 0; i < reps; i++) {
+        steps.push({
+          duration: onDur,
+          startWatts: onW,
+          endWatts: onW,
+          isRamp: false,
+          text: `Interval ${i + 1}/${reps}`,
+          cadence: attrs.Cadence || null
+        });
+        steps.push({
+          duration: offDur,
+          startWatts: offW,
+          endWatts: offW,
+          isRamp: false,
+          text: `Odpočinek ${i + 1}/${reps}`,
+          cadence: attrs.CadenceResting || null
+        });
+      }
+    }
+  }
+
+  if (steps.length === 0) {
+    throw new Error('Žádné platné kroky');
+  }
+
+  return { name, steps };
+}
+
+/**
+ * Pure builder for built-in workout templates.
+ * @param {'z2'|'sweetspot'|'vo2max'|'free'} key
+ * @param {number} ftp
+ * @returns {{ name: string, steps: Array }}
+ */
+export function buildTemplateWorkout(key, ftp = 250) {
+  const pct = (p) => Math.round(ftp * p);
+  let name = '';
+  let steps = [];
+
+  if (key === 'z2') {
+    name = 'Vytrvalost Z2 (60 min)';
+    steps = [
+      { duration: 300, startWatts: pct(0.50), endWatts: pct(0.65), isRamp: true, text: 'Rozjetí – plynulý náběh', cadence: 88 },
+      { duration: 1200, startWatts: pct(0.68), endWatts: pct(0.68), isRamp: false, text: 'Stabilní Z2 vytrvalost', cadence: 90 },
+      { duration: 1200, startWatts: pct(0.72), endWatts: pct(0.72), isRamp: false, text: 'Vyšší Z2 – klidné dýchání', cadence: 90 },
+      { duration: 600, startWatts: pct(0.66), endWatts: pct(0.66), isRamp: false, text: 'Lehčí Z2 blok', cadence: 88 },
+      { duration: 300, startWatts: pct(0.60), endWatts: pct(0.45), isRamp: true, text: 'Vyjetí a zklidnění', cadence: 85 }
+    ];
+  } else if (key === 'sweetspot') {
+    name = 'Sweet Spot 3×12 min';
+    steps = [
+      { duration: 480, startWatts: pct(0.50), endWatts: pct(0.75), isRamp: true, text: 'Rozjetí', cadence: 90 },
+      { duration: 720, startWatts: pct(0.90), endWatts: pct(0.90), isRamp: false, text: 'Sweet Spot 1/3 – drž tempo!', cadence: 90 },
+      { duration: 240, startWatts: pct(0.55), endWatts: pct(0.55), isRamp: false, text: 'Odpočinek – napij se', cadence: 85 },
+      { duration: 720, startWatts: pct(0.90), endWatts: pct(0.90), isRamp: false, text: 'Sweet Spot 2/3 – uvolni ramena', cadence: 90 },
+      { duration: 240, startWatts: pct(0.55), endWatts: pct(0.55), isRamp: false, text: 'Odpočinek – napij se', cadence: 85 },
+      { duration: 720, startWatts: pct(0.92), endWatts: pct(0.92), isRamp: false, text: 'Sweet Spot 3/3 – závěrečný blok', cadence: 92 },
+      { duration: 360, startWatts: pct(0.60), endWatts: pct(0.45), isRamp: true, text: 'Vyjetí', cadence: 85 }
+    ];
+  } else if (key === 'vo2max') {
+    name = 'VO2max 2×10 (30/30)';
+    steps.push({ duration: 480, startWatts: pct(0.50), endWatts: pct(0.75), isRamp: true, text: 'Rozjetí', cadence: 90 });
+    for (let set = 1; set <= 2; set++) {
+      for (let i = 1; i <= 10; i++) {
+        steps.push({ duration: 30, startWatts: pct(1.20), endWatts: pct(1.20), isRamp: false, text: `Série ${set} • VO2max ${i}/10`, cadence: 98 });
+        steps.push({ duration: 30, startWatts: pct(0.55), endWatts: pct(0.55), isRamp: false, text: `Série ${set} • Pauza ${i}/10`, cadence: 85 });
+      }
+      if (set === 1) {
+        steps.push({ duration: 300, startWatts: pct(0.55), endWatts: pct(0.55), isRamp: false, text: 'Mezisériová pauza 5 min', cadence: 85 });
+      }
+    }
+    steps.push({ duration: 360, startWatts: pct(0.55), endWatts: pct(0.45), isRamp: true, text: 'Vyjetí', cadence: 85 });
+  } else {
+    name = 'Volná ERG jízda (60 min)';
+    steps = [{ duration: 3600, startWatts: pct(0.65), endWatts: pct(0.65), isRamp: false, text: 'Volný ERG blok – upravuj watty dle potřeby', cadence: null }];
+  }
+
+  return { name, steps };
+}
+
+export function loadSettings() {
+  const defaults = { ftp: 250, maxHr: 185, athleteId: '0', apiKey: '' };
+  try {
+    const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}');
+    if (saved.ftp) defaults.ftp = Number(saved.ftp);
+    if (saved.maxHr) defaults.maxHr = Number(saved.maxHr);
+    if (saved.athleteId !== undefined) defaults.athleteId = saved.athleteId;
+    if (saved.apiKey) defaults.apiKey = saved.apiKey;
+  } catch (e) {}
+  return defaults;
+}
+
+export function saveSettings({ ftp, maxHr, athleteId, apiKey }) {
+  const normalized = {
+    ftp: Math.max(80, Math.min(600, Number(ftp) || 250)),
+    maxHr: Math.max(120, Math.min(225, Number(maxHr) || 185)),
+    athleteId: String(athleteId ?? '0').trim() || '0',
+    apiKey: String(apiKey ?? '').trim()
+  };
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(normalized));
+  } catch (e) {}
+  return normalized;
+}
+
+export async function fetchIntervalsWorkouts({ athleteId = '0', apiKey, range = 'today' }) {
+  const now = new Date();
+  const oldest = new Date(now);
+  const newest = new Date(now);
+  if (range === 'week') {
+    oldest.setDate(now.getDate() - 3);
+    newest.setDate(now.getDate() + 3);
+  }
+
+  const url = `https://intervals.icu/api/v1/athlete/${encodeURIComponent(athleteId || '0')}/events?oldest=${formatDateYMD(oldest)}&newest=${formatDateYMD(newest)}&resolve=true`;
+  const res = await fetch(url, {
+    headers: { Authorization: 'Basic ' + btoa('API_KEY:' + apiKey) }
+  });
+  if (!res.ok) {
+    throw new Error(`HTTP ${res.status} (${res.statusText})`);
+  }
+  const events = await res.json();
+
+  return events.filter(
+    (e) =>
+      e.category === 'WORKOUT' &&
+      e.workout_doc &&
+      Array.isArray(e.workout_doc.steps) &&
+      e.workout_doc.steps.length > 0
+  );
+}
