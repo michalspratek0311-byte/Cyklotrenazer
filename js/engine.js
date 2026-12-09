@@ -1,4 +1,5 @@
 import { MetricsTracker } from './metrics.js';
+import { computeVirtualSpeedMps, interpolateRoutePoint } from './gpx.js';
 
 export const ZONES = [
   { id: 1, name: 'Z1 Regenerace', maxPct: 0.55, color: '#94a3b8', bg: 'bg-slate-400', skyTop: '#0f172a', skyBot: '#1e293b' },
@@ -187,6 +188,8 @@ export class WorkoutEngine extends EventTarget {
     this.wPrimeKJ = 20.0;
     this.lthr = 170;
     this.maxHr = 185;
+    this.riderWeightKg = 80;
+    this.bikeWeightKg = 9;
 
     // Workout state
     this.workoutName = 'Vytrvalost Z2 (60 min)';
@@ -204,6 +207,9 @@ export class WorkoutEngine extends EventTarget {
     this.preRampSec = 1.5; // 0 to 3
     this.autoPauseEnabled = true;
     this.hydrationReminderMin = 15; // 0 = off
+    this.gpxRoute = null;
+    this.gpxSlopeToTrainer = false;
+    this.gpxSlopeRealismPct = 50; // 25 to 100 %
 
     // Live sensor values
     this.rawPower = 0;
@@ -212,6 +218,7 @@ export class WorkoutEngine extends EventTarget {
     this.cadence = 0;
     this.hr = 0;
     this.speedKmh = 0;
+    this.virtualDistanceM = 0;
     this.distanceKm = 0;
 
     // Recorded telemetry & physiology
@@ -239,6 +246,8 @@ export class WorkoutEngine extends EventTarget {
     this._autoPauseSafeWatts = null;
     this._announcedNextForStepIdx = -1;
     this._lastHydrationBucket = 0;
+    this._lastGpxGradeSentMs = 0;
+    this._lastGpxGradeSentVal = null;
     this.softResume = null;
   }
 
@@ -324,6 +333,7 @@ export class WorkoutEngine extends EventTarget {
       wPrimeKJ: this.wPrimeKJ,
       lthr: this.lthr,
       maxHr: this.maxHr,
+      riderWeightKg: this.riderWeightKg,
       workoutName: this.workoutName,
       steps: this.steps,
       totalDuration: this.totalDuration,
@@ -341,12 +351,17 @@ export class WorkoutEngine extends EventTarget {
       preRampSec: this.preRampSec,
       autoPauseEnabled: this.autoPauseEnabled,
       hydrationReminderMin: this.hydrationReminderMin,
+      gpxSlopeRealismPct: this.gpxSlopeRealismPct,
+      gpxRoute: this.gpxRoute,
+      gpxSlopeToTrainer: this.gpxSlopeToTrainer,
+      gpxPoint: this.gpxRoute ? interpolateRoutePoint(this.gpxRoute, this.virtualDistanceM, true) : null,
       rawPower: this.rawPower,
       smoothWindow: this.smoothWindow,
       displayPower: this.displayPower,
       cadence: this.cadence,
       hr: this.hr,
       speedKmh: this.speedKmh,
+      virtualDistanceM: this.virtualDistanceM,
       distanceKm: this.distanceKm,
       records: this.records,
       simEnabled: this.simEnabled,
@@ -376,12 +391,15 @@ export class WorkoutEngine extends EventTarget {
     };
   }
 
-  setAthleteConfig({ ftp, maxHr, cp, wPrimeKJ, lthr }) {
+  setAthleteConfig({ ftp, maxHr, cp, wPrimeKJ, lthr, riderWeightKg }) {
     if (ftp !== undefined) this.ftp = Number(ftp);
     if (maxHr !== undefined) this.maxHr = Number(maxHr);
     if (cp !== undefined) this.cp = Number(cp);
     if (wPrimeKJ !== undefined) this.wPrimeKJ = Number(wPrimeKJ);
     if (lthr !== undefined) this.lthr = Number(lthr);
+    if (riderWeightKg !== undefined && Number.isFinite(Number(riderWeightKg))) {
+      this.riderWeightKg = Math.max(40, Math.min(150, Number(riderWeightKg)));
+    }
 
     this.metrics.configure({
       ftp: this.ftp,
@@ -392,7 +410,7 @@ export class WorkoutEngine extends EventTarget {
     this._emit('state-change', this.getState());
   }
 
-  setTrainingConfig({ preRampSec, autoPauseEnabled, hydrationReminderMin, smoothWindow }) {
+  setTrainingConfig({ preRampSec, autoPauseEnabled, hydrationReminderMin, smoothWindow, gpxSlopeRealismPct }) {
     if (preRampSec !== undefined && Number.isFinite(Number(preRampSec))) {
       this.preRampSec = Math.round(Math.max(0, Math.min(3, Number(preRampSec))) * 10) / 10;
     }
@@ -412,6 +430,26 @@ export class WorkoutEngine extends EventTarget {
       this.metrics.configure({ smoothWindow: this.smoothWindow });
       this.displayPower = this.metrics.getSmoothedPower(this._nowFn());
     }
+    if (gpxSlopeRealismPct !== undefined && Number.isFinite(Number(gpxSlopeRealismPct))) {
+      this.gpxSlopeRealismPct = Math.max(25, Math.min(100, Math.round(Number(gpxSlopeRealismPct))));
+    }
+    this._emit('state-change', this.getState());
+  }
+
+  setGpxRoute(route) {
+    this.gpxRoute = route || null;
+    this.virtualDistanceM = 0;
+    this.distanceKm = 0;
+    this._lastGpxGradeSentMs = 0;
+    this._lastGpxGradeSentVal = null;
+    this._emit('gpx-route-change', { route: this.gpxRoute });
+    this._emit('state-change', this.getState());
+  }
+
+  setGpxSlopeToTrainer(enabled) {
+    this.gpxSlopeToTrainer = Boolean(enabled);
+    this._lastGpxGradeSentMs = 0;
+    this._lastGpxGradeSentVal = null;
     this._emit('state-change', this.getState());
   }
 
@@ -432,6 +470,7 @@ export class WorkoutEngine extends EventTarget {
     this.stepElapsedSec = 0;
     this.records = [];
     this.metrics.reset();
+    this.virtualDistanceM = 0;
     this.distanceKm = 0;
     this._lastTelemetrySec = 0;
     this._lastCountdownNum = 0;
@@ -439,6 +478,8 @@ export class WorkoutEngine extends EventTarget {
     this._autoPauseSafeWatts = null;
     this._announcedNextForStepIdx = -1;
     this._lastHydrationBucket = 0;
+    this._lastGpxGradeSentMs = 0;
+    this._lastGpxGradeSentVal = null;
     this.softResume = null;
     this._lastTickMs = this._nowFn();
   }
@@ -636,16 +677,34 @@ export class WorkoutEngine extends EventTarget {
     return this.smoothWindow;
   }
 
+  _getActiveGradePercent() {
+    if (this.gpxRoute) {
+      const pt = interpolateRoutePoint(this.gpxRoute, this.virtualDistanceM, true);
+      return pt ? pt.gradePercent : 0;
+    }
+    if (this.controlMode === 'SLOPE') {
+      return this.slopePercent;
+    }
+    return 0;
+  }
+
   ingestPowerSample(watts, nowMs = this._nowFn()) {
     this.rawPower = watts;
     this.displayPower = this.metrics.pushRawPower(watts, nowMs);
 
-    // Virtual cycling speed physics approximation on flat/rolling alpine road
-    if (this.displayPower <= 5) {
+    const activeGrade = this._getActiveGradePercent();
+    const targetSpeedKmh =
+      computeVirtualSpeedMps(
+        this.displayPower,
+        activeGrade,
+        this.riderWeightKg,
+        this.bikeWeightKg
+      ) * 3.6;
+
+    if (this.displayPower <= 5 && activeGrade >= -1) {
       this.speedKmh = Math.max(0, this.speedKmh * 0.85);
     } else {
-      const targetSpeed = Math.min(68, Math.pow(this.displayPower / 0.16, 1 / 2.65) * 3.1);
-      this.speedKmh = this.speedKmh * 0.7 + targetSpeed * 0.3;
+      this.speedKmh = this.speedKmh * 0.7 + targetSpeedKmh * 0.3;
     }
   }
 
@@ -673,6 +732,8 @@ export class WorkoutEngine extends EventTarget {
       wPrimeKJ: this.wPrimeKJ,
       lthr: this.lthr,
       maxHr: this.maxHr,
+      riderWeightKg: this.riderWeightKg,
+      virtualDistanceM: this.virtualDistanceM,
       distanceKm: this.distanceKm,
       metricsState: this.metrics.exportState(),
       samples: this.records.slice(),
@@ -692,6 +753,8 @@ export class WorkoutEngine extends EventTarget {
     this.controlMode = saved.controlMode === 'SLOPE' ? 'SLOPE' : 'ERG';
     this.slopePercent = Math.max(-5.0, Math.min(15.0, Number(saved.slopePercent) ?? 2.0));
     this.distanceKm = Number(saved.distanceKm) || 0;
+    this.virtualDistanceM =
+      typeof saved.virtualDistanceM === 'number' ? saved.virtualDistanceM : this.distanceKm * 1000;
     this.records = Array.isArray(saved.samples) ? saved.samples.slice() : [];
 
     this.metrics.reset();
@@ -830,7 +893,30 @@ export class WorkoutEngine extends EventTarget {
     if (this.status === 'RUNNING' && this.steps.length > 0) {
       this.elapsedSec += dtSec;
       this.stepElapsedSec += dtSec;
-      this.distanceKm += (this.speedKmh * dtSec) / 3600;
+      const stepDistM = (this.speedKmh / 3.6) * dtSec;
+      this.virtualDistanceM += stepDistM;
+      this.distanceKm = this.virtualDistanceM / 1000;
+
+      // GPX -> Trainer SLOPE grade sync (throttled max 1x/sec and >= 0.2% change)
+      if (this.gpxRoute && this.gpxSlopeToTrainer && this.controlMode === 'SLOPE') {
+        const gpxPt = interpolateRoutePoint(this.gpxRoute, this.virtualDistanceM, true);
+        if (gpxPt) {
+          const scaledGrade =
+            Math.round(
+              Math.max(-5.0, Math.min(15.0, gpxPt.gradePercent * (this.gpxSlopeRealismPct / 100))) * 10
+            ) / 10;
+          const timeOk = nowMs - this._lastGpxGradeSentMs >= 1000;
+          const deltaOk =
+            this._lastGpxGradeSentVal === null ||
+            Math.abs(scaledGrade - this._lastGpxGradeSentVal) >= 0.2;
+          if (timeOk && deltaOk) {
+            this._lastGpxGradeSentMs = nowMs;
+            this._lastGpxGradeSentVal = scaledGrade;
+            this.slopePercent = scaledGrade;
+            this._emit('simulation-grade', { gradePercent: scaledGrade, force: false, fromGpx: true });
+          }
+        }
+      }
 
       // Record exactly 1 Hz telemetry & physiology samples
       const wholeSec = Math.floor(this.elapsedSec);

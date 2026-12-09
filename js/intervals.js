@@ -294,6 +294,8 @@ export function loadSettings() {
     wPrimeKJ: 20.0,
     lthr: 170,
     maxHr: 185,
+    riderWeightKg: 80,
+    gpxSlopeRealismPct: 50,
     athleteId: '0',
     apiKey: '',
     preRampSec: 1.5,
@@ -312,6 +314,12 @@ export function loadSettings() {
     }
     if (saved.lthr) defaults.lthr = Number(saved.lthr);
     if (saved.maxHr) defaults.maxHr = Number(saved.maxHr);
+    if (saved.riderWeightKg !== undefined && Number.isFinite(Number(saved.riderWeightKg))) {
+      defaults.riderWeightKg = Math.max(40, Math.min(150, Math.round(Number(saved.riderWeightKg))));
+    }
+    if (saved.gpxSlopeRealismPct !== undefined && Number.isFinite(Number(saved.gpxSlopeRealismPct))) {
+      defaults.gpxSlopeRealismPct = Math.max(25, Math.min(100, Math.round(Number(saved.gpxSlopeRealismPct))));
+    }
     if (saved.athleteId !== undefined) defaults.athleteId = saved.athleteId;
     if (saved.apiKey) defaults.apiKey = saved.apiKey;
     if (saved.preRampSec !== undefined && Number.isFinite(Number(saved.preRampSec))) {
@@ -329,7 +337,7 @@ export function loadSettings() {
     if (saved.hydrationReminderMin !== undefined && Number.isFinite(Number(saved.hydrationReminderMin))) {
       defaults.hydrationReminderMin = Math.max(0, Math.min(120, Math.round(Number(saved.hydrationReminderMin))));
     }
-    if (saved.viewMode === 'road' || saved.viewMode === 'pro') {
+    if (['road', 'pro', 'video', 'gpx'].includes(saved.viewMode)) {
       defaults.viewMode = saved.viewMode;
     }
   } catch (e) {}
@@ -342,6 +350,8 @@ export function saveSettings({
   wPrimeKJ,
   lthr,
   maxHr,
+  riderWeightKg,
+  gpxSlopeRealismPct,
   athleteId,
   apiKey,
   preRampSec,
@@ -368,6 +378,16 @@ export function saveSettings({
     lthr !== undefined && lthr !== '' && Number.isFinite(Number(lthr))
       ? Math.max(100, Math.min(220, Math.round(Number(lthr))))
       : 170;
+  const normWeight =
+    riderWeightKg !== undefined && riderWeightKg !== '' && Number.isFinite(Number(riderWeightKg))
+      ? Math.max(40, Math.min(150, Math.round(Number(riderWeightKg))))
+      : 80;
+  const normRealism =
+    gpxSlopeRealismPct !== undefined &&
+    gpxSlopeRealismPct !== '' &&
+    Number.isFinite(Number(gpxSlopeRealismPct))
+      ? Math.max(25, Math.min(100, Math.round(Number(gpxSlopeRealismPct))))
+      : 50;
   const normSmooth = [1, 3, 10].includes(Number(smoothWindow)) ? Number(smoothWindow) : 3;
   const normHydration =
     hydrationReminderMin !== undefined &&
@@ -375,6 +395,7 @@ export function saveSettings({
     Number.isFinite(Number(hydrationReminderMin))
       ? Math.max(0, Math.min(120, Math.round(Number(hydrationReminderMin))))
       : 15;
+  const normViewMode = ['road', 'pro', 'video', 'gpx'].includes(viewMode) ? viewMode : 'road';
 
   const normalized = {
     ftp: normFtp,
@@ -382,6 +403,8 @@ export function saveSettings({
     wPrimeKJ: normWPrime,
     lthr: normLthr,
     maxHr: Math.max(120, Math.min(225, Number(maxHr) || 185)),
+    riderWeightKg: normWeight,
+    gpxSlopeRealismPct: normRealism,
     athleteId: String(athleteId ?? '0').trim() || '0',
     apiKey: String(apiKey ?? '').trim(),
     preRampSec: Math.round(Math.max(0, Math.min(3, preRampRaw)) * 10) / 10,
@@ -389,7 +412,7 @@ export function saveSettings({
     smoothWindow: normSmooth,
     voiceCoachEnabled: voiceCoachEnabled === undefined ? true : Boolean(voiceCoachEnabled),
     hydrationReminderMin: normHydration,
-    viewMode: viewMode === 'pro' ? 'pro' : 'road'
+    viewMode: normViewMode
   };
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(normalized));

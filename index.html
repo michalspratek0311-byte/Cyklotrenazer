@@ -27,6 +27,8 @@
       <div class="flex bg-slate-800 p-0.5 rounded-xl border border-slate-700">
         <button id="btnViewRoad" class="px-2.5 py-1.5 text-xs font-bold rounded-lg bg-sky-600 text-white transition">Silnice</button>
         <button id="btnViewPro" class="px-2.5 py-1.5 text-xs font-bold rounded-lg text-slate-300 hover:text-white transition">Pro HUD</button>
+        <button id="btnViewVideo" class="px-2.5 py-1.5 text-xs font-bold rounded-lg text-slate-300 hover:text-white transition">Video</button>
+        <button id="btnViewGpx" class="px-2.5 py-1.5 text-xs font-bold rounded-lg text-slate-300 hover:text-white transition">3D GPX</button>
       </div>
 
       <!-- Document Picture-in-Picture (hidden if unsupported) -->
@@ -203,6 +205,12 @@
 
     <!-- PRO DATA HUD (Hidden in Silnice Mode) -->
     <section id="proHudSection" class="hidden"></section>
+
+    <!-- SYNCHRONIZED POV VIDEO (Hidden unless Video Mode) -->
+    <section id="videoSection" class="hidden"></section>
+
+    <!-- 3D GPX MAP (Hidden unless 3D GPX Mode) -->
+    <section id="gpxSection" class="hidden"></section>
 
     <!-- LIVE WORKOUT PROFILE CHART -->
     <section id="chartSection" class="rounded-2xl bg-slate-900 border border-slate-800 p-2.5 flex flex-col gap-1.5 shadow-lg">
@@ -400,6 +408,14 @@
             <div>
               <label class="block text-[11px] text-slate-400 mb-1">Max tep (BPM)</label>
               <input id="inpMaxHr" type="number" min="120" max="225" value="185" class="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-sm font-bold text-white" />
+            </div>
+            <div>
+              <label class="block text-[11px] text-slate-400 mb-1">Hmotnost jezdce (kg)</label>
+              <input id="inpRiderWeight" type="number" min="40" max="150" value="80" class="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-sm font-bold text-white" />
+            </div>
+            <div>
+              <label class="block text-[11px] text-slate-400 mb-1">Realismus sklonu GPX (%)</label>
+              <input id="inpSlopeRealism" type="number" min="25" max="100" step="5" value="50" class="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-sm font-bold text-white" />
             </div>
             <div>
               <label class="block text-[11px] text-slate-400 mb-1">ERG Pre-ramp (0–3 s)</label>

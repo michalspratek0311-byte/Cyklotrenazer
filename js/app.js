@@ -32,6 +32,8 @@ import {
 } from './storage.js';
 import { createRoad25DView } from './views/road25d.js';
 import { createProHudView } from './views/pro-hud.js';
+import { createVideoSyncView } from './views/video-sync.js';
+import { createGpx3DView } from './views/gpx-3d.js';
 
 const engine = new WorkoutEngine();
 const ble = new BleFtmsController();
@@ -41,6 +43,21 @@ const proHudView = createProHudView(document.getElementById('proHudSection'), {
   onCycleSmooth: () => engine.cyclePowerSmoothing(),
   onAdjustBias: (delta) => engine.adjustBias(delta),
   onAdjustSlope: (delta) => engine.adjustSlope(delta)
+});
+const videoView = createVideoSyncView(document.getElementById('videoSection'));
+const gpxView = createGpx3DView(document.getElementById('gpxSection'), {
+  onRouteLoaded: (route) => engine.setGpxRoute(route),
+  onToggleSlopeSync: () => {
+    engine.setGpxSlopeToTrainer(!engine.gpxSlopeToTrainer);
+    showToast(
+      engine.gpxSlopeToTrainer
+        ? engine.controlMode === 'SLOPE'
+          ? 'Sklon z GPX se přenáší do trenažéru'
+          : 'Sklon z GPX zapnut — přepni režim dole na SLOPE'
+        : 'Přenos sklonu z GPX vypnut'
+    );
+  },
+  onToast: (msg) => showToast(msg)
 });
 const chartCanvas = document.getElementById('chartCanvas');
 const chartCtx = chartCanvas.getContext('2d');
@@ -93,41 +110,56 @@ function resizeCanvases() {
 }
 
 function setViewMode(mode, { persist = true } = {}) {
-  viewMode = mode === 'pro' ? 'pro' : 'road';
+  viewMode = ['road', 'pro', 'video', 'gpx'].includes(mode) ? mode : 'road';
   roadView.setActive(viewMode === 'road');
+  videoView.setActive(viewMode === 'video');
+  gpxView.setActive(viewMode === 'gpx');
 
   const roadSec = document.getElementById('roadSection');
   const hudGrid = document.getElementById('hudGrid');
   const proHudSec = document.getElementById('proHudSection');
+  const videoSec = document.getElementById('videoSection');
+  const gpxSec = document.getElementById('gpxSection');
   const chartCont = document.getElementById('chartContainer');
-  const btnRoad = document.getElementById('btnViewRoad');
-  const btnPro = document.getElementById('btnViewPro');
 
-  if (viewMode === 'road') {
-    roadSec.classList.remove('hidden');
-    hudGrid.classList.remove('hidden');
-    proHudSec.classList.add('hidden');
-    chartCont.classList.remove('h-36', 'sm:h-48');
-    chartCont.classList.add('h-28', 'sm:h-36');
-    btnRoad.classList.add('bg-sky-600', 'text-white');
-    btnRoad.classList.remove('text-slate-300');
-    btnPro.classList.remove('bg-sky-600', 'text-white');
-    btnPro.classList.add('text-slate-300');
-  } else {
-    roadSec.classList.add('hidden');
-    hudGrid.classList.add('hidden');
-    proHudSec.classList.remove('hidden');
+  const btnMap = {
+    road: document.getElementById('btnViewRoad'),
+    pro: document.getElementById('btnViewPro'),
+    video: document.getElementById('btnViewVideo'),
+    gpx: document.getElementById('btnViewGpx')
+  };
+
+  roadSec.classList.toggle('hidden', viewMode !== 'road');
+  hudGrid.classList.toggle('hidden', viewMode !== 'road');
+  proHudSec.classList.toggle('hidden', viewMode !== 'pro');
+  videoSec.classList.toggle('hidden', viewMode !== 'video');
+  gpxSec.classList.toggle('hidden', viewMode !== 'gpx');
+
+  if (viewMode === 'pro') {
     chartCont.classList.remove('h-28', 'sm:h-36');
     chartCont.classList.add('h-36', 'sm:h-48');
-    btnPro.classList.add('bg-sky-600', 'text-white');
-    btnPro.classList.remove('text-slate-300');
-    btnRoad.classList.remove('bg-sky-600', 'text-white');
-    btnRoad.classList.add('text-slate-300');
+  } else {
+    chartCont.classList.remove('h-36', 'sm:h-48');
+    chartCont.classList.add('h-28', 'sm:h-36');
   }
+
+  Object.entries(btnMap).forEach(([key, btn]) => {
+    if (key === viewMode) {
+      btn.classList.add('bg-sky-600', 'text-white');
+      btn.classList.remove('text-slate-300');
+    } else {
+      btn.classList.remove('bg-sky-600', 'text-white');
+      btn.classList.add('text-slate-300');
+    }
+  });
 
   if (persist) {
     persistSettings();
   }
+
+  const snap = engine.getState();
+  videoView.render(snap);
+  gpxView.render(snap);
 
   setTimeout(() => {
     resizeCanvases();
@@ -416,6 +448,8 @@ function updateHUD(s) {
   updateSimUI(s);
   updateStatusIndicators(s);
   proHudView.render(s);
+  videoView.render(s);
+  gpxView.render(s);
   updatePiP(s);
 }
 
@@ -534,6 +568,8 @@ function applySavedSettings() {
   document.getElementById('inpWPrime').value = cfg.wPrimeKJ.toFixed(1);
   document.getElementById('inpLthr').value = cfg.lthr;
   document.getElementById('inpMaxHr').value = cfg.maxHr;
+  document.getElementById('inpRiderWeight').value = cfg.riderWeightKg;
+  document.getElementById('inpSlopeRealism').value = cfg.gpxSlopeRealismPct;
   document.getElementById('inpAthleteId').value = cfg.athleteId;
   document.getElementById('inpApiKey').value = cfg.apiKey;
   document.getElementById('inpPreRamp').value = cfg.preRampSec;
@@ -547,13 +583,15 @@ function applySavedSettings() {
     cp: cfg.cp,
     wPrimeKJ: cfg.wPrimeKJ,
     lthr: cfg.lthr,
-    maxHr: cfg.maxHr
+    maxHr: cfg.maxHr,
+    riderWeightKg: cfg.riderWeightKg
   });
   engine.setTrainingConfig({
     preRampSec: cfg.preRampSec,
     autoPauseEnabled: cfg.autoPauseEnabled,
     hydrationReminderMin: cfg.hydrationReminderMin,
-    smoothWindow: cfg.smoothWindow
+    smoothWindow: cfg.smoothWindow,
+    gpxSlopeRealismPct: cfg.gpxSlopeRealismPct
   });
   viewMode = cfg.viewMode;
 }
@@ -565,6 +603,8 @@ function persistSettings() {
     wPrimeKJ: document.getElementById('inpWPrime').value,
     lthr: document.getElementById('inpLthr').value,
     maxHr: document.getElementById('inpMaxHr').value,
+    riderWeightKg: document.getElementById('inpRiderWeight').value,
+    gpxSlopeRealismPct: document.getElementById('inpSlopeRealism').value,
     athleteId: document.getElementById('inpAthleteId').value,
     apiKey: document.getElementById('inpApiKey').value,
     preRampSec: document.getElementById('inpPreRamp').value,
@@ -576,18 +616,22 @@ function persistSettings() {
   });
   document.getElementById('inpPreRamp').value = cfg.preRampSec;
   document.getElementById('inpWPrime').value = cfg.wPrimeKJ.toFixed(1);
+  document.getElementById('inpRiderWeight').value = cfg.riderWeightKg;
+  document.getElementById('inpSlopeRealism').value = cfg.gpxSlopeRealismPct;
   setVoiceCoachEnabled(cfg.voiceCoachEnabled);
   engine.setAthleteConfig({
     ftp: cfg.ftp,
     cp: cfg.cp,
     wPrimeKJ: cfg.wPrimeKJ,
     lthr: cfg.lthr,
-    maxHr: cfg.maxHr
+    maxHr: cfg.maxHr,
+    riderWeightKg: cfg.riderWeightKg
   });
   engine.setTrainingConfig({
     preRampSec: cfg.preRampSec,
     autoPauseEnabled: cfg.autoPauseEnabled,
-    hydrationReminderMin: cfg.hydrationReminderMin
+    hydrationReminderMin: cfg.hydrationReminderMin,
+    gpxSlopeRealismPct: cfg.gpxSlopeRealismPct
   });
   return cfg;
 }
@@ -905,6 +949,8 @@ ble.addEventListener('hr-data', (e) => {
    ========================================================================= */
 document.getElementById('btnViewRoad').addEventListener('click', () => setViewMode('road'));
 document.getElementById('btnViewPro').addEventListener('click', () => setViewMode('pro'));
+document.getElementById('btnViewVideo').addEventListener('click', () => setViewMode('video'));
+document.getElementById('btnViewGpx').addEventListener('click', () => setViewMode('gpx'));
 
 if ('documentPictureInPicture' in window) {
   const btnPiP = document.getElementById('btnPiP');
@@ -1005,7 +1051,7 @@ document.getElementById('btnDisconnectTrainer').addEventListener('click', () => 
 document.getElementById('btnConnectHR').addEventListener('click', () => ble.connectHR());
 document.getElementById('btnClearBleLog').addEventListener('click', clearBleLog);
 
-['inpFtp', 'inpCp', 'inpWPrime', 'inpLthr', 'inpMaxHr', 'inpPreRamp', 'inpHydration', 'inpAutoPause', 'inpVoiceCoach'].forEach(
+['inpFtp', 'inpCp', 'inpWPrime', 'inpLthr', 'inpMaxHr', 'inpRiderWeight', 'inpSlopeRealism', 'inpPreRamp', 'inpHydration', 'inpAutoPause', 'inpVoiceCoach'].forEach(
   (id) => {
     document.getElementById(id).addEventListener('change', persistSettings);
   }
