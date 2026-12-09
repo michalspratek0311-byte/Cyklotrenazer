@@ -196,6 +196,7 @@ export class WorkoutEngine extends EventTarget {
     this.steps = []; // { duration, startWatts, endWatts, isRamp, text, cadence }
     this.totalDuration = 0;
     this.status = 'IDLE'; // 'IDLE' | 'RUNNING' | 'PAUSED' | 'AUTO_PAUSED' | 'FINISHED'
+    this.startedAtIso = null;
     this.elapsedSec = 0;
     this.currentStepIdx = 0;
     this.stepElapsedSec = 0;
@@ -220,6 +221,8 @@ export class WorkoutEngine extends EventTarget {
     this.speedKmh = 0;
     this.virtualDistanceM = 0;
     this.distanceKm = 0;
+    this.elevationGainM = 0;
+    this._lastSampleEle = null;
 
     // Recorded telemetry & physiology
     this.records = [];
@@ -338,6 +341,7 @@ export class WorkoutEngine extends EventTarget {
       steps: this.steps,
       totalDuration: this.totalDuration,
       status: this.status,
+      startedAtIso: this.startedAtIso,
       isRunning: this.isRunning,
       elapsedSec: Math.floor(this.elapsedSec),
       elapsedSecExact: this.elapsedSec,
@@ -363,6 +367,7 @@ export class WorkoutEngine extends EventTarget {
       speedKmh: this.speedKmh,
       virtualDistanceM: this.virtualDistanceM,
       distanceKm: this.distanceKm,
+      elevationGainM: Math.round(this.elevationGainM),
       records: this.records,
       simEnabled: this.simEnabled,
       simCoast: this.simCoast,
@@ -381,6 +386,7 @@ export class WorkoutEngine extends EventTarget {
       wPrimeMaxJ: metricsSnap.wPrimeMaxJ,
       wPrimeBalJ: metricsSnap.wPrimeBalJ,
       wPrimeBalKJ: metricsSnap.wPrimeBalKJ,
+      minWPrimeBalKJ: metricsSnap.minWPrimeBalKJ,
       wPrimeBalPct: metricsSnap.wPrimeBalPct,
       ef: metricsSnap.ef,
       decouplingPct: metricsSnap.decouplingPct,
@@ -465,6 +471,7 @@ export class WorkoutEngine extends EventTarget {
 
   _resetStateOnly() {
     this.status = 'IDLE';
+    this.startedAtIso = null;
     this.elapsedSec = 0;
     this.currentStepIdx = 0;
     this.stepElapsedSec = 0;
@@ -472,6 +479,8 @@ export class WorkoutEngine extends EventTarget {
     this.metrics.reset();
     this.virtualDistanceM = 0;
     this.distanceKm = 0;
+    this.elevationGainM = 0;
+    this._lastSampleEle = null;
     this._lastTelemetrySec = 0;
     this._lastCountdownNum = 0;
     this._zeroCadenceSinceMs = null;
@@ -506,6 +515,17 @@ export class WorkoutEngine extends EventTarget {
     return startWatts;
   }
 
+  finishWorkoutEarly(nowMs = this._nowFn()) {
+    if (this.status === 'FINISHED') return;
+    this.status = 'FINISHED';
+    this.softResume = null;
+    this._zeroCadenceSinceMs = null;
+    this._lastCountdownNum = 0;
+    this._emit('countdown', { remaining: 0 });
+    this._emit('workout-finish', { manual: true });
+    this._emit('state-change', this.getState(nowMs));
+  }
+
   toggleStartPause(nowMs = this._nowFn()) {
     if (this.status === 'RUNNING') {
       this.status = 'PAUSED';
@@ -519,6 +539,9 @@ export class WorkoutEngine extends EventTarget {
     const wasPaused = this.status === 'PAUSED' || this.status === 'AUTO_PAUSED';
     if (this.status === 'FINISHED') {
       this._resetStateOnly();
+    }
+    if (!this.startedAtIso) {
+      this.startedAtIso = new Date(nowMs).toISOString();
     }
 
     this.status = 'RUNNING';
@@ -719,6 +742,7 @@ export class WorkoutEngine extends EventTarget {
   exportSessionState() {
     return {
       workoutName: this.workoutName,
+      startedAtIso: this.startedAtIso,
       steps: this.steps.map((s) => ({ ...s })),
       totalDuration: this.totalDuration,
       elapsedSec: Math.floor(this.elapsedSec),
@@ -735,6 +759,7 @@ export class WorkoutEngine extends EventTarget {
       riderWeightKg: this.riderWeightKg,
       virtualDistanceM: this.virtualDistanceM,
       distanceKm: this.distanceKm,
+      elevationGainM: this.elevationGainM,
       metricsState: this.metrics.exportState(),
       samples: this.records.slice(),
       updatedAt: this._nowFn()
@@ -744,6 +769,7 @@ export class WorkoutEngine extends EventTarget {
   restoreSessionState(saved) {
     if (!saved || !Array.isArray(saved.steps) || saved.steps.length === 0) return false;
     this.workoutName = saved.workoutName || 'Obnovený trénink';
+    this.startedAtIso = saved.startedAtIso || null;
     this.steps = saved.steps.map((s) => ({ ...s }));
     this.totalDuration = this.steps.reduce((acc, s) => acc + s.duration, 0);
     this.currentStepIdx = Math.max(0, Math.min(this.steps.length - 1, Number(saved.blockIndex) || 0));
@@ -755,7 +781,10 @@ export class WorkoutEngine extends EventTarget {
     this.distanceKm = Number(saved.distanceKm) || 0;
     this.virtualDistanceM =
       typeof saved.virtualDistanceM === 'number' ? saved.virtualDistanceM : this.distanceKm * 1000;
+    this.elevationGainM = Number(saved.elevationGainM) || 0;
     this.records = Array.isArray(saved.samples) ? saved.samples.slice() : [];
+    const lastRec = this.records[this.records.length - 1];
+    this._lastSampleEle = typeof lastRec?.ele === 'number' ? lastRec.ele : null;
 
     this.metrics.reset();
     if (saved.metricsState) {
@@ -924,16 +953,39 @@ export class WorkoutEngine extends EventTarget {
         this._lastTelemetrySec++;
         this.metrics.recordSecond({ power: this.rawPower, hr: this.hr });
 
-        this.records.push({
-          time: new Date(nowMs).toISOString(),
+        const gpxPt = this.gpxRoute
+          ? interpolateRoutePoint(this.gpxRoute, this.virtualDistanceM, true)
+          : null;
+        if (gpxPt && this._lastSampleEle !== null && gpxPt.ele > this._lastSampleEle) {
+          this.elevationGainM += gpxPt.ele - this._lastSampleEle;
+        }
+        if (gpxPt) {
+          this._lastSampleEle = gpxPt.ele;
+        }
+
+        const timestampIso = new Date(nowMs).toISOString();
+        const speedMps = this.speedKmh / 3.6;
+        const sample = {
+          time: timestampIso,
+          timestampIso,
           sec: this._lastTelemetrySec,
+          blockIndex: this.currentStepIdx,
           power: this.rawPower,
+          watts: this.rawPower,
           target: this.getCurrentTargetWatts(),
           cadence: this.cadence,
           hr: this.hr,
           speed: this.speedKmh,
-          dist: this.distanceKm
-        });
+          speedMps,
+          dist: this.distanceKm,
+          distanceM: this.virtualDistanceM
+        };
+        if (gpxPt) {
+          sample.lat = gpxPt.lat;
+          sample.lon = gpxPt.lon;
+          sample.ele = gpxPt.ele;
+        }
+        this.records.push(sample);
       }
 
       // Hydration reminder check

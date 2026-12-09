@@ -3,7 +3,10 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#0f172a" />
   <title>Garáž Cockpit – ERG & 2.5D Road</title>
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="./icons/icon.svg" />
   <script src="https://cdn.tailwindcss.com"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -45,6 +48,11 @@
       <!-- Sound Toggle -->
       <button id="btnMute" title="Zvukový odpočet" class="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-sm transition">
         🔊
+      </button>
+
+      <!-- Keyboard Shortcuts Help -->
+      <button id="btnShortcutsHelp" title="Klávesové zkratky & BT ovladač (H / ?)" class="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-sm transition">
+        ⌨️
       </button>
 
       <!-- Simulator Quick Toggle -->
@@ -260,6 +268,9 @@
         <button data-export="csv" class="min-h-[56px] min-w-[56px] px-3 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-bold text-xs transition">
           CSV
         </button>
+        <button id="btnFinishWorkout" class="min-h-[56px] min-w-[56px] px-3.5 py-2.5 rounded-xl bg-emerald-900/60 hover:bg-emerald-800/70 border border-emerald-600/60 text-emerald-200 font-extrabold text-xs transition">
+          Ukončit
+        </button>
         <button data-open-modal="modalReset" class="min-h-[56px] min-w-[56px] px-3 py-2.5 rounded-xl bg-rose-950/60 hover:bg-rose-900/60 border border-rose-800/60 text-rose-300 font-bold text-xs transition">
           Reset
         </button>
@@ -267,6 +278,10 @@
     </section>
 
   </main>
+
+  <!-- TOP SHORTCUT TOAST (1.5s non-intrusive feedback) -->
+  <div id="topToast" class="fixed top-16 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-xl bg-slate-900/95 border border-sky-500/70 text-sky-200 text-xs sm:text-sm font-extrabold shadow-2xl opacity-0 pointer-events-none transition-opacity duration-200 max-w-[90vw] text-center">
+  </div>
 
   <!-- TOAST NOTIFICATION -->
   <div id="toast" class="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-xl bg-slate-800 border border-slate-600 text-white text-xs sm:text-sm font-semibold shadow-2xl opacity-0 pointer-events-none transition-opacity duration-300 max-w-[90vw] text-center">
@@ -465,6 +480,122 @@
       <div class="flex justify-end gap-2">
         <button data-close-modal="modalReset" class="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-200">Zrušit</button>
         <button id="btnConfirmReset" class="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-xs font-bold text-white">Ano, resetovat</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: POST-RIDE SUMMARY -->
+  <div id="modalSummary" class="hidden fixed inset-0 z-40 bg-black/80 backdrop-blur-sm flex items-center justify-center p-3">
+    <div class="bg-slate-900 border border-slate-700 rounded-2xl w-full max-w-2xl max-h-[92vh] flex flex-col shadow-2xl overflow-hidden">
+      <div class="px-4 py-3 border-b border-slate-800 flex items-center justify-between gap-2">
+        <div class="min-w-0">
+          <h2 class="text-base sm:text-lg font-extrabold text-white">Souhrn tréninku</h2>
+          <p id="summaryWorkoutTitle" class="text-xs text-slate-400 truncate">Trénink dokončen</p>
+        </div>
+        <button data-close-modal="modalSummary" class="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-sm">✕</button>
+      </div>
+
+      <div class="p-4 overflow-y-auto space-y-4">
+        <!-- Main Summary KPI Cards -->
+        <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5 tabular-nums">
+          <div class="p-3 rounded-xl bg-slate-950 border border-slate-800">
+            <div class="text-[10px] font-bold uppercase text-slate-400">Čas</div>
+            <div id="sumDuration" class="text-xl font-black text-white mt-0.5">00:00</div>
+          </div>
+          <div class="p-3 rounded-xl bg-slate-950 border border-slate-800">
+            <div class="text-[10px] font-bold uppercase text-slate-400">Virt. vzdálenost</div>
+            <div id="sumDistance" class="text-xl font-black text-emerald-400 mt-0.5">0.0 km</div>
+          </div>
+          <div class="p-3 rounded-xl bg-slate-950 border border-slate-800">
+            <div class="text-[10px] font-bold uppercase text-slate-400">Ø Výkon / NP</div>
+            <div id="sumPowerNp" class="text-xl font-black text-sky-400 mt-0.5">0 / 0 W</div>
+          </div>
+          <div class="p-3 rounded-xl bg-slate-950 border border-slate-800">
+            <div class="text-[10px] font-bold uppercase text-slate-400">IF / TSS</div>
+            <div id="sumIfTss" class="text-xl font-black text-amber-300 mt-0.5">0.00 • 0.0</div>
+          </div>
+          <div class="p-3 rounded-xl bg-slate-950 border border-slate-800">
+            <div class="text-[10px] font-bold uppercase text-slate-400">Ø / Max tep</div>
+            <div id="sumHr" class="text-xl font-black text-rose-400 mt-0.5">-- / --</div>
+          </div>
+          <div class="p-3 rounded-xl bg-slate-950 border border-slate-800">
+            <div class="text-[10px] font-bold uppercase text-slate-400">EF / Decoupling</div>
+            <div id="sumEfDec" class="text-xl font-black text-indigo-300 mt-0.5">--</div>
+          </div>
+          <div class="p-3 rounded-xl bg-slate-950 border border-slate-800">
+            <div class="text-[10px] font-bold uppercase text-slate-400">Min W'bal</div>
+            <div id="sumMinWPrime" class="text-xl font-black text-emerald-300 mt-0.5">20.0 kJ</div>
+          </div>
+          <div class="p-3 rounded-xl bg-slate-950 border border-slate-800">
+            <div class="text-[10px] font-bold uppercase text-slate-400">Nastoupáno</div>
+            <div id="sumEleGain" class="text-xl font-black text-slate-200 mt-0.5">+0 m</div>
+          </div>
+        </div>
+
+        <!-- Interval Laps Table -->
+        <div class="rounded-xl bg-slate-950 border border-slate-800 overflow-hidden">
+          <div class="px-3 py-2 border-b border-slate-800 text-xs font-extrabold uppercase tracking-wider text-slate-400">
+            Odjeté intervaly (Lapy v .TCX)
+          </div>
+          <div class="overflow-x-auto max-h-48">
+            <table class="w-full text-left text-xs tabular-nums">
+              <thead class="bg-slate-900/90 text-[10px] uppercase text-slate-400">
+                <tr>
+                  <th class="px-3 py-2">#</th>
+                  <th class="px-3 py-2">Blok</th>
+                  <th class="px-3 py-2">Délka</th>
+                  <th class="px-3 py-2">Ø W / Cíl</th>
+                  <th class="px-3 py-2">Ø Tep</th>
+                </tr>
+              </thead>
+              <tbody id="summaryLapsBody" class="divide-y divide-slate-800 text-slate-200"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Intervals.icu Duplicate Notice & Status -->
+        <div class="rounded-xl bg-slate-950 border border-slate-800 p-3 space-y-1">
+          <p class="text-[11px] text-slate-400">
+            Volitelné — pokud jízdu nahráváš zároveň na hodinkách Garmin, nenahrávej duplicitně do Intervals.icu.
+          </p>
+          <p id="summaryUploadStatus" class="hidden text-xs font-bold"></p>
+        </div>
+
+        <!-- Action Buttons (min 56px height) -->
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+          <button id="btnSummaryDownloadTcx" class="min-h-[56px] min-w-[56px] px-4 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs sm:text-sm font-extrabold transition shadow">
+            Stáhnout .TCX
+          </button>
+          <button id="btnSummaryUploadIntervals" class="min-h-[56px] min-w-[56px] px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs sm:text-sm font-extrabold transition shadow">
+            Nahrát do Intervals.icu
+          </button>
+          <button id="btnSummaryCloseClear" class="min-h-[56px] min-w-[56px] px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-100 text-xs sm:text-sm font-extrabold transition">
+            Zavřít a vyčistit
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: KEYBOARD & BT REMOTE SHORTCUTS HELP -->
+  <div id="modalShortcuts" class="hidden fixed inset-0 z-40 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bg-slate-900 border border-slate-700 rounded-2xl w-full max-w-md p-5 space-y-3 shadow-2xl">
+      <div class="flex items-center justify-between">
+        <h3 class="text-base font-extrabold text-white">Klávesové zkratky & BT ovladač</h3>
+        <button data-close-modal="modalShortcuts" class="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-sm">✕</button>
+      </div>
+      <div class="space-y-2 text-xs text-slate-300">
+        <div class="flex justify-between py-1 border-b border-slate-800"><span>Start / Pauza</span><kbd class="px-2 py-0.5 rounded bg-slate-800 font-mono text-sky-300">Space / MediaPlayPause</kbd></div>
+        <div class="flex justify-between py-1 border-b border-slate-800"><span>Bias ±1 % / Sklon ±0.5 %</span><kbd class="px-2 py-0.5 rounded bg-slate-800 font-mono text-sky-300">↑ ↓ / + -</kbd></div>
+        <div class="flex justify-between py-1 border-b border-slate-800"><span>Bias ±5 % (v ERG)</span><kbd class="px-2 py-0.5 rounded bg-slate-800 font-mono text-sky-300">Shift + ↑ / ↓</kbd></div>
+        <div class="flex justify-between py-1 border-b border-slate-800"><span>Přeskočit na další blok</span><kbd class="px-2 py-0.5 rounded bg-slate-800 font-mono text-sky-300">→ / PageDown / TrackNext</kbd></div>
+        <div class="flex justify-between py-1 border-b border-slate-800"><span>Přepnout ERG ↔ SLOPE</span><kbd class="px-2 py-0.5 rounded bg-slate-800 font-mono text-sky-300">M</kbd></div>
+        <div class="flex justify-between py-1 border-b border-slate-800"><span>Přepnout pohled (4 režimy)</span><kbd class="px-2 py-0.5 rounded bg-slate-800 font-mono text-sky-300">V</kbd></div>
+        <div class="flex justify-between py-1 border-b border-slate-800"><span>Prodloužit blok (+5 min)</span><kbd class="px-2 py-0.5 rounded bg-slate-800 font-mono text-sky-300">E</kbd></div>
+        <div class="flex justify-between py-1"><span>Tato nápověda</span><kbd class="px-2 py-0.5 rounded bg-slate-800 font-mono text-sky-300">H / ?</kbd></div>
+      </div>
+      <div class="flex justify-end pt-1">
+        <button data-close-modal="modalShortcuts" class="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-200">Zavřít</button>
       </div>
     </div>
   </div>

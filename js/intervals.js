@@ -458,3 +458,57 @@ export async function fetchIntervalsWorkouts({ athleteId = '0', apiKey, range = 
       e.workout_doc.steps.length > 0
   );
 }
+
+/**
+ * Optional direct upload of a finished `.tcx` activity to Intervals.icu.
+ * Handles auth/HTTP/CORS errors with actionable Czech guidance.
+ */
+export async function uploadActivityToIntervals({
+  athleteId = '0',
+  apiKey,
+  tcxXml,
+  filename = 'garaz-cockpit.tcx',
+  name,
+  description
+}) {
+  if (!apiKey) {
+    throw new Error('Chybí API klíč pro Intervals.icu. Stáhni si raději soubor .tcx lokálně.');
+  }
+
+  const url = `https://intervals.icu/api/v1/athlete/${encodeURIComponent(athleteId || '0')}/activities`;
+  const form = new FormData();
+  form.append(
+    'file',
+    new Blob([tcxXml], { type: 'application/vnd.garmin.tcx+xml' }),
+    filename
+  );
+  if (name) form.append('name', name);
+  if (description) form.append('description', description);
+
+  let res;
+  try {
+    res = await fetch(url, {
+      method: 'POST',
+      headers: { Authorization: 'Basic ' + btoa('API_KEY:' + apiKey) },
+      body: form
+    });
+  } catch (err) {
+    throw new Error(
+      'Nepodařilo se spojit s Intervals.icu (síťová chyba nebo CORS). Stáhni si soubor .tcx lokálně a nahraj ho ručně.'
+    );
+  }
+
+  if (res.status === 401 || res.status === 403) {
+    throw new Error(
+      `Neplatný API klíč nebo chybějící oprávnění (${res.status}). Stáhni si raději soubor .tcx lokálně.`
+    );
+  }
+  if (!res.ok) {
+    throw new Error(
+      `Upload do Intervals.icu selhal (HTTP ${res.status}). Stáhni si soubor .tcx lokálně.`
+    );
+  }
+
+  const data = await res.json().catch(() => ({}));
+  return { id: data?.id ?? null, raw: data };
+}

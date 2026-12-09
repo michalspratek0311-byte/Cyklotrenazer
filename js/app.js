@@ -16,7 +16,8 @@ import {
   loadSettings,
   parseIntervalsWorkoutDoc,
   parseZwoXml,
-  saveSettings
+  saveSettings,
+  uploadActivityToIntervals
 } from './intervals.js';
 import {
   WorkoutEngine,
@@ -24,6 +25,12 @@ import {
   formatMMSS,
   getZoneForWatts
 } from './engine.js';
+import {
+  buildTcxFilename,
+  buildTcxXml,
+  computeSessionSummary
+} from './export.js';
+import { attachKeyboardControls } from './controls.js';
 import {
   clearActiveSession,
   isRecoverableSession,
@@ -68,12 +75,22 @@ let lastSavedSessionSec = -1;
 let pendingRecoverySession = null;
 let suppressSessionClear = false;
 let pipWindow = null;
+let lastFinishedSummarySession = null;
+let lastFinishedTcxXml = '';
 
 /* =========================================================================
    UI HELPERS
    ========================================================================= */
 function showToast(msg, duration = 3000) {
   const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.classList.remove('opacity-0');
+  clearTimeout(el._timer);
+  el._timer = setTimeout(() => el.classList.add('opacity-0'), duration);
+}
+
+function showTopToast(msg, duration = 1500) {
+  const el = document.getElementById('topToast');
   el.textContent = msg;
   el.classList.remove('opacity-0');
   clearTimeout(el._timer);
@@ -752,6 +769,18 @@ function handleZwoUpload(e) {
   e.target.value = '';
 }
 
+function downloadBlob(content, mime, filename) {
+  const blob = new Blob([content], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
 function exportData(format) {
   const s = engine.getState();
   if (s.records.length === 0) {
@@ -759,19 +788,65 @@ function exportData(format) {
     return;
   }
 
+  if (format === 'tcx') {
+    const tcxXml = buildTcxXml(engine.exportSessionState());
+    downloadBlob(tcxXml, 'application/vnd.garmin.tcx+xml;charset=utf-8;', buildTcxFilename(new Date()));
+    showToast('Exportováno jako .TCX (včetně lapů)');
+    return;
+  }
+
   const safeName = s.workoutName.replace(/[^a-z0-9]/gi, '_').toLowerCase();
   const { content, mime, ext } = buildExportContent(format, s);
-
-  const blob = new Blob([content], { type: mime });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `${safeName}_${formatDateYMD(new Date())}.${ext}`;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  URL.revokeObjectURL(url);
+  downloadBlob(content, mime, `${safeName}_${formatDateYMD(new Date())}.${ext}`);
   showToast(`Exportováno jako .${ext.toUpperCase()}`);
+}
+
+function openSummaryModal() {
+  const session = engine.exportSessionState();
+  const snap = engine.getState();
+  lastFinishedSummarySession = session;
+  lastFinishedTcxXml = buildTcxXml(session);
+
+  const summary = computeSessionSummary(session, snap);
+  document.getElementById('summaryWorkoutTitle').textContent = summary.workoutName;
+  document.getElementById('sumDuration').textContent = formatMMSS(summary.durationSec);
+  document.getElementById('sumDistance').textContent = `${summary.distanceKm.toFixed(1)} km`;
+  document.getElementById('sumPowerNp').textContent = `${summary.avgWatts} / ${summary.np} W`;
+  document.getElementById('sumIfTss').textContent = `${summary.intensityFactor.toFixed(2)} • ${summary.tss.toFixed(1)}`;
+  document.getElementById('sumHr').textContent =
+    summary.avgHr > 0 ? `${summary.avgHr} / ${summary.maxHr}` : '-- / --';
+
+  const efStr = summary.ef !== null ? summary.ef.toFixed(2) : '--';
+  const decStr =
+    summary.decouplingPct !== null ? `${summary.decouplingPct.toFixed(1)} %` : '<10m';
+  document.getElementById('sumEfDec').textContent = `${efStr} / ${decStr}`;
+  document.getElementById('sumMinWPrime').textContent = `${summary.minWPrimeBalKJ.toFixed(1)} kJ`;
+  document.getElementById('sumEleGain').textContent = `+${summary.elevationGainM} m`;
+
+  const tbody = document.getElementById('summaryLapsBody');
+  tbody.innerHTML = '';
+  summary.laps.forEach((lap) => {
+    const tr = document.createElement('tr');
+    tr.innerHTML = `
+      <td class="px-3 py-2 text-slate-400 font-bold">${lap.lapIndex}</td>
+      <td class="px-3 py-2 font-semibold text-white max-w-[160px] truncate">${lap.name}</td>
+      <td class="px-3 py-2">${formatMMSS(lap.durationSec)}</td>
+      <td class="px-3 py-2 text-sky-400 font-bold">${lap.avgWatts} / <span class="text-amber-300">${lap.targetWatts} W</span></td>
+      <td class="px-3 py-2 text-rose-400">${lap.avgHr > 0 ? `${lap.avgHr} bpm` : '--'}</td>
+    `;
+    tbody.appendChild(tr);
+  });
+
+  const cfg = loadSettings();
+  const btnUpload = document.getElementById('btnSummaryUploadIntervals');
+  btnUpload.disabled = !(cfg.apiKey && cfg.athleteId !== undefined);
+  btnUpload.textContent = 'Nahrát do Intervals.icu';
+
+  const statusEl = document.getElementById('summaryUploadStatus');
+  statusEl.classList.add('hidden');
+  statusEl.textContent = '';
+
+  openModal('modalSummary');
 }
 
 /* =========================================================================
@@ -869,6 +944,9 @@ engine.addEventListener('workout-finish', () => {
   showToast('Trénink dokončen! Skvělá práce 🎉', 5000);
   if (ble.hasControlChar) {
     ble.sendStop();
+  }
+  if (engine.elapsedSec >= 10 || engine.records.length > 0) {
+    openSummaryModal();
   }
   lastSavedSessionSec = -1;
   clearActiveSession();
@@ -1011,6 +1089,137 @@ document.getElementById('btnConfirmReset').addEventListener('click', () => {
   engine.resetWorkout();
   closeModal('modalReset');
   showToast('Trénink byl resetován.');
+});
+
+document.getElementById('btnFinishWorkout').addEventListener('click', () => {
+  if (engine.elapsedSec < 10 && engine.records.length === 0) {
+    showToast('Odjeď alespoň 10 s pro uložení souhrnu.');
+    return;
+  }
+  engine.finishWorkoutEarly();
+});
+
+document.getElementById('btnShortcutsHelp').addEventListener('click', () => {
+  openModal('modalShortcuts');
+});
+
+document.getElementById('btnSummaryDownloadTcx').addEventListener('click', () => {
+  if (!lastFinishedTcxXml) return;
+  downloadBlob(
+    lastFinishedTcxXml,
+    'application/vnd.garmin.tcx+xml;charset=utf-8;',
+    buildTcxFilename(new Date())
+  );
+  showToast('Soubor .TCX stažen');
+});
+
+document.getElementById('btnSummaryUploadIntervals').addEventListener('click', async () => {
+  if (!lastFinishedTcxXml || !lastFinishedSummarySession) return;
+  const cfg = loadSettings();
+  const btn = document.getElementById('btnSummaryUploadIntervals');
+  const statusEl = document.getElementById('summaryUploadStatus');
+  btn.disabled = true;
+  btn.textContent = 'Nahrávám...';
+  statusEl.className = 'text-xs font-bold text-sky-400';
+  statusEl.textContent = 'Nahrávám aktivitu do Intervals.icu...';
+
+  try {
+    const res = await uploadActivityToIntervals({
+      athleteId: cfg.athleteId,
+      apiKey: cfg.apiKey,
+      tcxXml: lastFinishedTcxXml,
+      filename: buildTcxFilename(new Date()),
+      name: lastFinishedSummarySession.workoutName,
+      description: 'Nahráno z Garáž Cockpit'
+    });
+    statusEl.className = 'text-xs font-bold text-emerald-400';
+    statusEl.textContent = `Úspěšně nahráno do Intervals.icu${res.id ? ` (ID: ${res.id})` : ''}.`;
+    btn.textContent = 'Nahráno ✓';
+  } catch (err) {
+    statusEl.className = 'text-xs font-bold text-rose-400';
+    statusEl.textContent = err.message;
+    btn.disabled = false;
+    btn.textContent = 'Nahrát do Intervals.icu';
+  }
+});
+
+document.getElementById('btnSummaryCloseClear').addEventListener('click', async () => {
+  closeModal('modalSummary');
+  lastFinishedSummarySession = null;
+  lastFinishedTcxXml = '';
+  await clearActiveSession();
+  engine.resetWorkout();
+  showToast('Kokpit připraven na další jízdu.');
+});
+
+attachKeyboardControls({
+  getControlMode: () => engine.controlMode,
+  isBlocked: () => {
+    const blockingModals = ['modalWorkouts', 'modalSensors', 'modalReset', 'modalSummary'];
+    return blockingModals.some((id) => !document.getElementById(id).classList.contains('hidden'));
+  },
+  onAction: (action) => {
+    const viewLabels = { road: 'Silnice', pro: 'Pro HUD', video: 'Video', gpx: '3D GPX' };
+    switch (action) {
+      case 'TOGGLE_PLAY_PAUSE':
+        ensureAudio();
+        engine.toggleStartPause();
+        showTopToast(engine.isRunning ? '▶ Trénink spuštěn' : '⏸ Pauza');
+        break;
+      case 'BIAS_UP_1':
+        engine.adjustBias(1);
+        showTopToast(`Bias: ${engine.intensityBias} %`);
+        break;
+      case 'BIAS_UP_5':
+        engine.adjustBias(5);
+        showTopToast(`Bias: ${engine.intensityBias} %`);
+        break;
+      case 'BIAS_DOWN_1':
+        engine.adjustBias(-1);
+        showTopToast(`Bias: ${engine.intensityBias} %`);
+        break;
+      case 'BIAS_DOWN_5':
+        engine.adjustBias(-5);
+        showTopToast(`Bias: ${engine.intensityBias} %`);
+        break;
+      case 'SLOPE_UP':
+        engine.adjustSlope(0.5);
+        showTopToast(`Sklon: ${engine.slopePercent >= 0 ? '+' : ''}${engine.slopePercent.toFixed(1)} %`);
+        break;
+      case 'SLOPE_DOWN':
+        engine.adjustSlope(-0.5);
+        showTopToast(`Sklon: ${engine.slopePercent >= 0 ? '+' : ''}${engine.slopePercent.toFixed(1)} %`);
+        break;
+      case 'SKIP_NEXT':
+        engine.nextInterval();
+        showTopToast('⏭ Další interval');
+        break;
+      case 'TOGGLE_MODE':
+        engine.toggleControlMode();
+        showTopToast(
+          engine.controlMode === 'SLOPE'
+            ? `Režim: SLOPE ${engine.slopePercent.toFixed(1)} %`
+            : 'Režim: ERG'
+        );
+        break;
+      case 'CYCLE_VIEW': {
+        const order = ['road', 'pro', 'video', 'gpx'];
+        const next = order[(order.indexOf(viewMode) + 1) % order.length];
+        setViewMode(next);
+        showTopToast(`Pohled: ${viewLabels[next]}`);
+        break;
+      }
+      case 'EXTEND_BLOCK':
+        engine.extendCurrentBlock(300);
+        showTopToast('⏱ Blok prodloužen +5 min');
+        break;
+      case 'TOGGLE_SHORTCUTS_HELP': {
+        const el = document.getElementById('modalShortcuts');
+        el.classList.toggle('hidden');
+        break;
+      }
+    }
+  }
 });
 
 document.getElementById('btnRecoverSession').addEventListener('click', () => {

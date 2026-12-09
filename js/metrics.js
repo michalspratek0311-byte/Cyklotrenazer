@@ -167,6 +167,7 @@ export class MetricsTracker {
 
   reset() {
     this.wPrimeBalJ = this.wPrimeMaxJ;
+    this.minWPrimeBalJ = this.wPrimeMaxJ;
     this.smoothSamples = []; // { t, w }
     this.rolling30s = [];
     this.rolling30Sum = 0;
@@ -249,6 +250,9 @@ export class MetricsTracker {
     }
 
     this.wPrimeBalJ = stepWPrimeBalance(this.wPrimeBalJ, p, this.cp, this.wPrimeMaxJ, 1);
+    if (this.wPrimeBalJ < this.minWPrimeBalJ) {
+      this.minWPrimeBalJ = this.wPrimeBalJ;
+    }
 
     if (h > 40 && p > 0) {
       this.validEfSamples.push({ power: p, hr: h });
@@ -276,6 +280,7 @@ export class MetricsTracker {
         ? Math.max(0, Math.min(100, Math.round((this.wPrimeBalJ / this.wPrimeMaxJ) * 100)))
         : 100;
     const wPrimeBalKJ = Math.round((this.wPrimeBalJ / 1000) * 10) / 10;
+    const minWPrimeBalKJ = Math.round((this.minWPrimeBalJ / 1000) * 10) / 10;
 
     const avgValidHr =
       this.validEfSamples.length > 0 ? this.validHrSum / this.validEfSamples.length : 0;
@@ -290,6 +295,7 @@ export class MetricsTracker {
       wPrimeMaxJ: this.wPrimeMaxJ,
       wPrimeBalJ: this.wPrimeBalJ,
       wPrimeBalKJ,
+      minWPrimeBalKJ,
       wPrimeBalPct,
       ef,
       decouplingPct: this.decouplingPct,
@@ -301,6 +307,7 @@ export class MetricsTracker {
     return {
       wPrimeMaxJ: this.wPrimeMaxJ,
       wPrimeBalJ: this.wPrimeBalJ,
+      minWPrimeBalJ: this.minWPrimeBalJ,
       rolling30s: [...this.rolling30s],
       rolling30Sum: this.rolling30Sum,
       npSum4: this.npSum4,
@@ -318,6 +325,10 @@ export class MetricsTracker {
     if (typeof saved.wPrimeBalJ === 'number') {
       this.wPrimeBalJ = Math.max(0, Math.min(this.wPrimeMaxJ, saved.wPrimeBalJ));
     }
+    this.minWPrimeBalJ =
+      typeof saved.minWPrimeBalJ === 'number'
+        ? Math.max(0, Math.min(this.wPrimeMaxJ, saved.minWPrimeBalJ))
+        : this.wPrimeBalJ;
     this.rolling30s = Array.isArray(saved.rolling30s) ? [...saved.rolling30s] : [];
     this.rolling30Sum =
       typeof saved.rolling30Sum === 'number'
