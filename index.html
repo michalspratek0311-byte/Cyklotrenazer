@@ -45,6 +45,11 @@
         Sim: VYP
       </button>
 
+      <!-- Simulator 0 RPM Coast Toggle (visible when Sim ON) -->
+      <button id="btnSimCoast" class="hidden min-h-[56px] min-w-[56px] px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-xs font-extrabold text-sky-300 transition">
+        Sim: 0 RPM (Coast)
+      </button>
+
       <!-- Workouts Modal Button -->
       <button data-open-modal="modalWorkouts" class="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold transition shadow">
         Tréninky
@@ -60,6 +65,22 @@
 
   <!-- MAIN CONTENT -->
   <main class="flex-1 flex flex-col p-2 sm:p-3 gap-2.5 max-w-7xl w-full mx-auto">
+
+    <!-- INDEXEDDB CRASH RECOVERY BANNER -->
+    <section id="recoveryBanner" class="hidden rounded-2xl bg-indigo-950/90 border border-indigo-500/60 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 shadow-xl">
+      <div class="min-w-0">
+        <div class="text-xs font-extrabold uppercase tracking-wider text-indigo-300">Nalezen nedokončený trénink</div>
+        <div id="recoveryText" class="text-sm font-bold text-white truncate">Vytrvalost Z2 • 00:00</div>
+      </div>
+      <div class="flex items-center gap-2 shrink-0">
+        <button id="btnRecoverSession" class="min-h-[56px] min-w-[56px] px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs sm:text-sm font-extrabold transition shadow">
+          Obnovit trénink (00:00)
+        </button>
+        <button id="btnDiscardSession" class="min-h-[56px] min-w-[56px] px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200 text-xs sm:text-sm font-bold transition">
+          Zahodit
+        </button>
+      </div>
+    </section>
 
     <!-- 2.5D VISUAL ROAD CANVAS (Hidden in Pro Mode) -->
     <section id="roadSection" class="relative w-full h-56 sm:h-72 md:h-80 rounded-2xl overflow-hidden border border-slate-800 bg-slate-900 shadow-2xl">
@@ -77,11 +98,18 @@
         </div>
       </div>
 
+      <!-- Auto-Pause / Soft Resume Overlay inside Road -->
+      <div id="roadStatusBanner" class="hidden absolute bottom-2.5 left-1/2 -translate-x-1/2 px-3.5 py-1.5 rounded-xl bg-slate-950/90 border border-amber-500/70 text-xs sm:text-sm font-extrabold text-amber-300 shadow-xl pointer-events-none whitespace-nowrap max-w-[92%] truncate">
+      </div>
+
       <!-- Countdown Overlay (3-2-1) -->
       <div id="countdownOverlay" class="hidden absolute inset-0 flex items-center justify-center pointer-events-none">
         <div id="countdownNumber" class="text-7xl sm:text-8xl font-black text-white drop-shadow-[0_4px_24px_rgba(56,189,248,0.9)] animate-pulse">3</div>
       </div>
     </section>
+
+    <!-- INLINE ENGINE STATUS BAR (Always visible in both Road & Data Pro modes when active) -->
+    <div id="hudStatusBar" class="hidden rounded-xl px-3.5 py-2 text-xs sm:text-sm font-extrabold text-center border shadow"></div>
 
     <!-- PRIMARY METRICS HUD GRID -->
     <section id="hudGrid" class="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
@@ -105,7 +133,7 @@
         </div>
       </div>
 
-      <!-- 2. TARGET ERG & BIAS -->
+      <!-- 2. TARGET ERG / SLOPE & LIVE BIAS -->
       <div class="rounded-2xl bg-slate-900 border border-slate-800 p-3 flex flex-col justify-between shadow-lg">
         <div class="flex items-center justify-between">
           <span id="targetModeLabel" class="text-[11px] font-bold uppercase tracking-wider text-amber-400">Cíl ERG</span>
@@ -118,16 +146,18 @@
           </div>
           <span id="hudDeviation" class="text-xs font-extrabold tabular-nums px-1.5 py-0.5 rounded bg-slate-800 text-slate-400">±0 W</span>
         </div>
-        <!-- ERG Bias / Free Watts Quick Controls -->
-        <div id="ergBiasControls" class="grid grid-cols-4 gap-1 mt-1">
-          <button data-bias="-5" class="py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 active:scale-95 text-[11px] font-bold text-slate-200 border border-slate-700">-5%</button>
-          <button data-bias="-1" class="py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 active:scale-95 text-[11px] font-bold text-slate-200 border border-slate-700">-1%</button>
-          <button data-bias="1" class="py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 active:scale-95 text-[11px] font-bold text-slate-200 border border-slate-700">+1%</button>
-          <button data-bias="5" class="py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 active:scale-95 text-[11px] font-bold text-slate-200 border border-slate-700">+5%</button>
+        <!-- Live Intensity Bias Controls (56x56 min touch target) -->
+        <div id="ergBiasControls" class="grid grid-cols-2 sm:grid-cols-4 gap-1.5 mt-1">
+          <button data-bias="-5" class="min-h-[56px] min-w-[56px] rounded-lg bg-slate-800 hover:bg-slate-700 active:scale-95 text-xs font-bold text-slate-200 border border-slate-700">-5%</button>
+          <button data-bias="-1" class="min-h-[56px] min-w-[56px] rounded-lg bg-slate-800 hover:bg-slate-700 active:scale-95 text-xs font-bold text-slate-200 border border-slate-700">-1%</button>
+          <button data-bias="1" class="min-h-[56px] min-w-[56px] rounded-lg bg-slate-800 hover:bg-slate-700 active:scale-95 text-xs font-bold text-slate-200 border border-slate-700">+1%</button>
+          <button data-bias="5" class="min-h-[56px] min-w-[56px] rounded-lg bg-slate-800 hover:bg-slate-700 active:scale-95 text-xs font-bold text-slate-200 border border-slate-700">+5%</button>
         </div>
-        <div id="freeWattsControls" class="hidden grid-cols-2 gap-1.5 mt-1">
-          <button data-free-watts="-10" class="py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 active:scale-95 text-xs font-bold text-rose-400 border border-slate-700">-10 W</button>
-          <button data-free-watts="10" class="py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 active:scale-95 text-xs font-bold text-emerald-400 border border-slate-700">+10 W</button>
+        <!-- SLOPE Grade Controls (visible only in SLOPE mode) -->
+        <div id="slopeControls" class="hidden grid-cols-2 sm:grid-cols-3 gap-1.5 mt-1.5 items-center">
+          <button data-slope="-0.5" class="min-h-[56px] min-w-[56px] rounded-lg bg-slate-800 hover:bg-slate-700 active:scale-95 text-xs font-extrabold text-sky-300 border border-slate-700">-0.5 %</button>
+          <div id="hudSlopeValue" class="col-span-2 sm:col-span-1 order-first sm:order-none text-center text-sm font-black text-sky-400 tabular-nums">+2.0 %</div>
+          <button data-slope="0.5" class="min-h-[56px] min-w-[56px] rounded-lg bg-slate-800 hover:bg-slate-700 active:scale-95 text-xs font-extrabold text-sky-300 border border-slate-700">+0.5 %</button>
         </div>
       </div>
 
@@ -187,29 +217,32 @@
     <!-- WORKOUT CONTROL BAR -->
     <section class="rounded-2xl bg-slate-900 border border-slate-800 p-2.5 flex flex-wrap items-center justify-between gap-2 shadow-lg">
       <div class="flex items-center gap-2 flex-1 sm:flex-none">
-        <button id="btnStartPause" class="flex-1 sm:flex-none px-5 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-white font-extrabold text-sm tracking-wide shadow transition flex items-center justify-center gap-2">
+        <button id="btnStartPause" class="flex-1 sm:flex-none min-h-[56px] min-w-[56px] px-5 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-white font-extrabold text-sm tracking-wide shadow transition flex items-center justify-center gap-2">
           <span id="startPauseIcon">▶</span>
           <span id="startPauseText">START</span>
         </button>
-        <button id="btnPrevInterval" title="Předchozí blok" class="p-3 rounded-xl bg-slate-800 hover:bg-slate-700 active:scale-95 border border-slate-700 text-white font-bold text-sm transition">
+        <button id="btnPrevInterval" title="Předchozí blok" class="min-h-[56px] min-w-[56px] p-3 rounded-xl bg-slate-800 hover:bg-slate-700 active:scale-95 border border-slate-700 text-white font-bold text-sm transition">
           ⏮
         </button>
-        <button id="btnNextInterval" title="Další blok (Přeskočit)" class="p-3 rounded-xl bg-slate-800 hover:bg-slate-700 active:scale-95 border border-slate-700 text-white font-bold text-sm transition">
+        <button id="btnNextInterval" title="Další blok (Přeskočit)" class="min-h-[56px] min-w-[56px] p-3 rounded-xl bg-slate-800 hover:bg-slate-700 active:scale-95 border border-slate-700 text-white font-bold text-sm transition">
           ⏭
+        </button>
+        <button id="btnExtendBlock" title="Prodloužit aktuální blok o 5 minut" class="min-h-[56px] min-w-[56px] px-3 py-3 rounded-xl bg-indigo-600/30 hover:bg-indigo-600/50 active:scale-95 border border-indigo-500/40 text-indigo-200 font-extrabold text-xs transition">
+          +5m
         </button>
       </div>
 
       <div class="flex items-center gap-2 flex-wrap">
-        <button id="btnErgFree" class="px-3.5 py-2.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-300 font-bold text-xs transition">
+        <button id="btnControlMode" class="min-h-[56px] min-w-[56px] px-4 py-2.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-300 font-extrabold text-xs transition">
           Režim: ERG
         </button>
-        <button data-export="tcx" class="px-3 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-bold text-xs transition">
+        <button data-export="tcx" class="min-h-[56px] min-w-[56px] px-3 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-bold text-xs transition">
           Export TCX
         </button>
-        <button data-export="csv" class="px-3 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-bold text-xs transition">
+        <button data-export="csv" class="min-h-[56px] min-w-[56px] px-3 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-bold text-xs transition">
           CSV
         </button>
-        <button data-open-modal="modalReset" class="px-3 py-2.5 rounded-xl bg-rose-950/60 hover:bg-rose-900/60 border border-rose-800/60 text-rose-300 font-bold text-xs transition">
+        <button data-open-modal="modalReset" class="min-h-[56px] min-w-[56px] px-3 py-2.5 rounded-xl bg-rose-950/60 hover:bg-rose-900/60 border border-rose-800/60 text-rose-300 font-bold text-xs transition">
           Reset
         </button>
       </div>
@@ -331,7 +364,7 @@
 
         <!-- Athlete Settings -->
         <div class="p-3.5 rounded-xl bg-slate-950 border border-slate-800 space-y-3">
-          <h3 class="text-xs font-extrabold uppercase tracking-wider text-slate-400">Profil jezdce (uloženo lokálně)</h3>
+          <h3 class="text-xs font-extrabold uppercase tracking-wider text-slate-400">Profil jezdce & ERG chování (uloženo lokálně)</h3>
           <div class="grid grid-cols-2 gap-3">
             <div>
               <label class="block text-[11px] text-slate-400 mb-1">FTP (W)</label>
@@ -340,6 +373,16 @@
             <div>
               <label class="block text-[11px] text-slate-400 mb-1">Max tep (BPM)</label>
               <input id="inpMaxHr" type="number" min="120" max="225" value="185" class="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-sm font-bold text-white" />
+            </div>
+            <div>
+              <label class="block text-[11px] text-slate-400 mb-1">ERG Pre-ramp (0–3 s)</label>
+              <input id="inpPreRamp" type="number" min="0" max="3" step="0.5" value="1.5" class="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-sm font-bold text-white" />
+            </div>
+            <div class="flex items-end pb-1.5">
+              <label class="flex items-center gap-2.5 cursor-pointer text-xs font-bold text-slate-200 select-none">
+                <input id="inpAutoPause" type="checkbox" checked class="w-5 h-5 rounded accent-emerald-500" />
+                <span>Auto-Pause (0 RPM / 3 s)</span>
+              </label>
             </div>
           </div>
         </div>

@@ -116,6 +116,37 @@ export function encodeTargetPowerCommand(watts) {
 }
 
 /**
+ * Pure encoder for FTMS Set Indoor Bike Simulation Parameters (OpCode 0x11, 7 bytes).
+ * Grade is clamped to [-20, +20] % with 0.01 % resolution (SINT16 LE).
+ * Wind speed resolution: 0.001 m/s (SINT16 LE).
+ * Crr resolution: 0.0001 (UINT8, default 0.004 -> 40).
+ * Cw resolution: 0.01 kg/m (UINT8, default 0.51 -> 51).
+ * @param {number} gradePercent
+ * @param {number} crr
+ * @param {number} cw
+ * @param {number} windSpeedMps
+ * @returns {Uint8Array}
+ */
+export function encodeSimulationCommand(gradePercent, crr = 0.004, cw = 0.51, windSpeedMps = 0) {
+  const buf = new ArrayBuffer(7);
+  const dv = new DataView(buf);
+
+  const windRaw = Math.max(-32768, Math.min(32767, Math.round((Number(windSpeedMps) || 0) * 1000)));
+  const clampedGrade = Math.max(-20, Math.min(20, Number(gradePercent) || 0));
+  const gradeRaw = Math.round(clampedGrade * 100);
+  const crrRaw = Math.max(0, Math.min(255, Math.round((Number(crr) || 0) * 10000)));
+  const cwRaw = Math.max(0, Math.min(255, Math.round((Number(cw) || 0) * 100)));
+
+  dv.setUint8(0, 0x11);
+  dv.setInt16(1, windRaw, true);
+  dv.setInt16(3, gradeRaw, true);
+  dv.setUint8(5, crrRaw);
+  dv.setUint8(6, cwRaw);
+
+  return new Uint8Array(buf);
+}
+
+/**
  * Pure parser for FTMS Control Point indication/response (0x2AD9).
  * @param {DataView|ArrayBufferView|ArrayBuffer} input
  */
@@ -157,6 +188,7 @@ export class BleFtmsController extends EventTarget {
     this.bleQueue = [];
     this.bleBusy = false;
     this.lastSentErgWatts = null;
+    this.lastSentGrade = null;
     this.wakeLock = null;
   }
 
@@ -182,6 +214,7 @@ export class BleFtmsController extends EventTarget {
 
   resetLastSentErg() {
     this.lastSentErgWatts = null;
+    this.lastSentGrade = null;
   }
 
   enqueueCommand(bytes, desc = '') {
@@ -213,9 +246,24 @@ export class BleFtmsController extends EventTarget {
     const clamped = Math.max(30, Math.min(1500, Math.round(watts)));
     if (!force && this.lastSentErgWatts === clamped) return;
     this.lastSentErgWatts = clamped;
+    this.lastSentGrade = null;
 
     if (!this.ftmsControlChar) return;
     this.enqueueCommand(encodeTargetPowerCommand(clamped), `Set Target Power = ${clamped} W`);
+  }
+
+  setSimulationGrade(gradePercent, { force = false, crr = 0.004, cw = 0.51, windSpeedMps = 0 } = {}) {
+    const clamped = Math.max(-20, Math.min(20, Number(gradePercent) || 0));
+    const rounded = Math.round(clamped * 100) / 100;
+    if (!force && this.lastSentGrade === rounded) return;
+    this.lastSentGrade = rounded;
+    this.lastSentErgWatts = null;
+
+    if (!this.ftmsControlChar) return;
+    this.enqueueCommand(
+      encodeSimulationCommand(rounded, crr, cw, windSpeedMps),
+      `Set Simulation Grade = ${rounded.toFixed(1)}%`
+    );
   }
 
   sendStartOrResume() {
@@ -328,6 +376,8 @@ export class BleFtmsController extends EventTarget {
     this.ftmsControlChar = null;
     this.bleQueue = [];
     this.bleBusy = false;
+    this.lastSentErgWatts = null;
+    this.lastSentGrade = null;
     this._emit('trainer-status', { connected: false, name: '', mode: '' });
     this._toast('Trenažér byl odpojen!', 4000);
   }

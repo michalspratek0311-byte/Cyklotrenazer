@@ -15,6 +15,12 @@ import {
   formatMMSS,
   getZoneForWatts
 } from './engine.js';
+import {
+  clearActiveSession,
+  isRecoverableSession,
+  loadActiveSession,
+  saveActiveSession
+} from './storage.js';
 import { createRoad25DView } from './views/road25d.js';
 
 const engine = new WorkoutEngine();
@@ -26,6 +32,9 @@ const chartCtx = chartCanvas.getContext('2d');
 
 let viewMode = 'road'; // 'road' | 'pro'
 let intervalsRange = 'today';
+let lastSavedSessionSec = -1;
+let pendingRecoverySession = null;
+let suppressSessionClear = false;
 
 /* =========================================================================
    UI HELPERS
@@ -139,7 +148,7 @@ function updateStartPauseUI(s) {
   const btn = document.getElementById('btnStartPause');
   const icon = document.getElementById('startPauseIcon');
   const txt = document.getElementById('startPauseText');
-  if (s.isRunning) {
+  if (s.status === 'RUNNING') {
     btn.classList.remove('bg-emerald-600', 'hover:bg-emerald-500');
     btn.classList.add('bg-amber-600', 'hover:bg-amber-500');
     icon.textContent = '⏸';
@@ -148,41 +157,91 @@ function updateStartPauseUI(s) {
     btn.classList.add('bg-emerald-600', 'hover:bg-emerald-500');
     btn.classList.remove('bg-amber-600', 'hover:bg-amber-500');
     icon.textContent = '▶';
-    txt.textContent = s.elapsedSec > 0 ? 'POKRAČOVAT' : 'START';
+    if (s.status === 'AUTO_PAUSED') {
+      txt.textContent = 'AUTO-PAUZA';
+    } else {
+      txt.textContent = s.elapsedSec > 0 && s.status !== 'FINISHED' ? 'POKRAČOVAT' : 'START';
+    }
   }
 }
 
-function updateErgModeUI(s) {
-  const btn = document.getElementById('btnErgFree');
-  const ergCtrl = document.getElementById('ergBiasControls');
-  const freeCtrl = document.getElementById('freeWattsControls');
+function updateControlModeUI(s) {
+  const btn = document.getElementById('btnControlMode');
+  const slopeCtrl = document.getElementById('slopeControls');
+  const slopeVal = document.getElementById('hudSlopeValue');
   const label = document.getElementById('targetModeLabel');
+  const sign = s.slopePercent >= 0 ? '+' : '';
+  const formattedSlope = `${sign}${s.slopePercent.toFixed(1)} %`;
 
-  if (s.ergMode) {
+  slopeVal.textContent = formattedSlope;
+
+  if (s.controlMode === 'ERG') {
     btn.textContent = 'Režim: ERG';
+    btn.className =
+      'min-h-[56px] min-w-[56px] px-4 py-2.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-300 font-extrabold text-xs transition';
     label.textContent = 'Cíl ERG';
-    ergCtrl.classList.remove('hidden');
-    freeCtrl.classList.add('hidden');
-    freeCtrl.classList.remove('grid');
+    label.className = 'text-[11px] font-bold uppercase tracking-wider text-amber-400';
+    slopeCtrl.classList.add('hidden');
+    slopeCtrl.classList.remove('grid');
   } else {
-    btn.textContent = 'Režim: Volná (Manuál)';
-    label.textContent = 'Manuální W';
-    ergCtrl.classList.add('hidden');
-    freeCtrl.classList.remove('hidden');
-    freeCtrl.classList.add('grid');
+    btn.textContent = `Režim: SLOPE (${sign}${s.slopePercent.toFixed(1)}%)`;
+    btn.className =
+      'min-h-[56px] min-w-[56px] px-4 py-2.5 rounded-xl bg-sky-500/20 hover:bg-sky-500/30 border border-sky-500/40 text-sky-300 font-extrabold text-xs transition';
+    label.textContent = 'Cíl (Ref.) • SLOPE';
+    label.className = 'text-[11px] font-bold uppercase tracking-wider text-sky-400';
+    slopeCtrl.classList.remove('hidden');
+    slopeCtrl.classList.add('grid');
   }
 }
 
-function updateSimUI(enabled) {
+function updateSimUI(s) {
   const btn = document.getElementById('btnSimToggle');
-  if (enabled) {
+  const btnCoast = document.getElementById('btnSimCoast');
+  if (s.simEnabled) {
     btn.textContent = 'Sim: ZAP';
     btn.classList.remove('bg-slate-800', 'text-amber-400');
     btn.classList.add('bg-amber-500', 'text-slate-950');
+    btnCoast.classList.remove('hidden');
+    if (s.simCoast) {
+      btnCoast.textContent = 'Coast: AKTIVNÍ (0 RPM)';
+      btnCoast.className =
+        'min-h-[56px] min-w-[56px] px-3 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 border border-rose-400 text-xs font-extrabold text-white transition shadow';
+    } else {
+      btnCoast.textContent = 'Sim: 0 RPM (Coast)';
+      btnCoast.className =
+        'min-h-[56px] min-w-[56px] px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-xs font-extrabold text-sky-300 transition';
+    }
   } else {
     btn.textContent = 'Sim: VYP';
     btn.classList.add('bg-slate-800', 'text-amber-400');
     btn.classList.remove('bg-amber-500', 'text-slate-950');
+    btnCoast.classList.add('hidden');
+  }
+}
+
+function updateStatusIndicators(s) {
+  const roadBanner = document.getElementById('roadStatusBanner');
+  const hudBar = document.getElementById('hudStatusBar');
+
+  if (s.status === 'AUTO_PAUSED') {
+    const msg = '⏸ AUTO-PAUZA (0 RPM) — začni šlapat pro pokračování';
+    roadBanner.textContent = msg;
+    roadBanner.className =
+      'absolute bottom-2.5 left-1/2 -translate-x-1/2 px-3.5 py-1.5 rounded-xl bg-amber-950/95 border border-amber-400 text-xs sm:text-sm font-extrabold text-amber-200 shadow-xl pointer-events-none whitespace-nowrap max-w-[92%] truncate';
+    hudBar.textContent = msg;
+    hudBar.className =
+      'rounded-xl px-3.5 py-2 text-xs sm:text-sm font-extrabold text-center border shadow bg-amber-950/90 border-amber-500/70 text-amber-200';
+  } else if (s.softResumeActive) {
+    const msg = `⚡ SOFT RESUME (${s.softResumeWatts} W → ${s.targetWatts} W)`;
+    roadBanner.textContent = msg;
+    roadBanner.className =
+      'absolute bottom-2.5 left-1/2 -translate-x-1/2 px-3.5 py-1.5 rounded-xl bg-sky-950/95 border border-sky-400 text-xs sm:text-sm font-extrabold text-sky-200 shadow-xl pointer-events-none whitespace-nowrap max-w-[92%] truncate';
+    hudBar.textContent = msg;
+    hudBar.className =
+      'rounded-xl px-3.5 py-2 text-xs sm:text-sm font-extrabold text-center border shadow bg-sky-950/90 border-sky-500/70 text-sky-200';
+  } else {
+    roadBanner.classList.add('hidden');
+    hudBar.classList.add('hidden');
   }
 }
 
@@ -203,7 +262,7 @@ function updateHUD(s) {
 
   // Target & Deviation
   document.getElementById('hudTargetPower').textContent = s.targetWatts;
-  document.getElementById('hudBiasBadge').textContent = `${s.ergBiasPct} %`;
+  document.getElementById('hudBiasBadge').textContent = `${s.intensityBias} %`;
   const dev = s.displayPower - s.targetWatts;
   const devEl = document.getElementById('hudDeviation');
   devEl.textContent = `${dev >= 0 ? '+' : ''}${dev} W`;
@@ -223,7 +282,7 @@ function updateHUD(s) {
 
   // Interval & Next Step
   if (s.currentStep) {
-    document.getElementById('hudIntervalRem').textContent = formatMMSS(s.stepRemainingSec);
+    document.getElementById('hudIntervalRem').textContent = formatMMSS(Math.ceil(s.stepRemainingSec));
     document.getElementById('hudStepCounter').textContent = `${s.currentStepIdx + 1} / ${s.steps.length}`;
     document.getElementById('roadStepText').textContent = s.currentStep.text;
 
@@ -237,13 +296,15 @@ function updateHUD(s) {
   // Totals
   document.getElementById('hudSpeed').textContent = s.speedKmh.toFixed(1);
   document.getElementById('hudElapsed').textContent = formatMMSS(s.elapsedSec);
-  document.getElementById('hudTotalRem').textContent = formatMMSS(s.totalRemainingSec);
+  document.getElementById('hudTotalRem').textContent = formatMMSS(Math.ceil(s.totalRemainingSec));
   document.getElementById('hudDist').textContent = `${s.distanceKm.toFixed(1)} km`;
   document.getElementById('hudAvgPower').textContent = `${s.avgPower} W`;
   document.getElementById('hudNP').textContent = `${s.np} W`;
 
   updateStartPauseUI(s);
-  updateErgModeUI(s);
+  updateControlModeUI(s);
+  updateSimUI(s);
+  updateStatusIndicators(s);
 }
 
 function drawChart(s) {
@@ -254,10 +315,12 @@ function drawChart(s) {
 
   ctx.clearRect(0, 0, w, h);
 
-  // Find max power for Y scaling
+  const biasScale = s.intensityBias / 100;
+
+  // Find max power for Y scaling (accounts for live intensityBias)
   let maxW = s.ftp * 1.25;
   for (const step of s.steps) {
-    maxW = Math.max(maxW, step.startWatts * 1.15, step.endWatts * 1.15);
+    maxW = Math.max(maxW, step.startWatts * biasScale * 1.15, step.endWatts * biasScale * 1.15);
   }
 
   const totalT = Math.max(1, s.totalDuration);
@@ -275,15 +338,17 @@ function drawChart(s) {
   ctx.stroke();
   ctx.setLineDash([]);
 
-  // Draw workout blocks
+  // Draw workout blocks scaled by intensityBias
   let tAcc = 0;
   s.steps.forEach((step, idx) => {
+    const scaledStart = step.startWatts * biasScale;
+    const scaledEnd = step.endWatts * biasScale;
     const x1 = (tAcc / totalT) * w;
     const x2 = ((tAcc + step.duration) / totalT) * w;
-    const y1 = h - padBot - (((step.startWatts * s.ergBiasPct) / 100) / maxW) * usableH;
-    const y2 = h - padBot - (((step.endWatts * s.ergBiasPct) / 100) / maxW) * usableH;
+    const y1 = h - padBot - (scaledStart / maxW) * usableH;
+    const y2 = h - padBot - (scaledEnd / maxW) * usableH;
 
-    const z = getZoneForWatts((step.startWatts + step.endWatts) / 2, s.ftp);
+    const z = getZoneForWatts((scaledStart + scaledEnd) / 2, s.ftp);
     ctx.fillStyle = z.color;
     ctx.globalAlpha = idx === s.currentStepIdx ? 0.85 : 0.42;
 
@@ -338,7 +403,7 @@ function drawChart(s) {
   }
 
   // Playhead
-  const playX = Math.min(w, (s.elapsedSec / totalT) * w);
+  const playX = Math.min(w, (s.elapsedSecExact / totalT) * w);
   ctx.strokeStyle = '#38bdf8';
   ctx.lineWidth = 2;
   ctx.beginPath();
@@ -356,7 +421,10 @@ function applySavedSettings() {
   document.getElementById('inpMaxHr').value = cfg.maxHr;
   document.getElementById('inpAthleteId').value = cfg.athleteId;
   document.getElementById('inpApiKey').value = cfg.apiKey;
+  document.getElementById('inpPreRamp').value = cfg.preRampSec;
+  document.getElementById('inpAutoPause').checked = cfg.autoPauseEnabled;
   engine.setAthleteConfig({ ftp: cfg.ftp, maxHr: cfg.maxHr });
+  engine.setTrainingConfig({ preRampSec: cfg.preRampSec, autoPauseEnabled: cfg.autoPauseEnabled });
 }
 
 function persistSettings() {
@@ -364,9 +432,13 @@ function persistSettings() {
     ftp: document.getElementById('inpFtp').value,
     maxHr: document.getElementById('inpMaxHr').value,
     athleteId: document.getElementById('inpAthleteId').value,
-    apiKey: document.getElementById('inpApiKey').value
+    apiKey: document.getElementById('inpApiKey').value,
+    preRampSec: document.getElementById('inpPreRamp').value,
+    autoPauseEnabled: document.getElementById('inpAutoPause').checked
   });
+  document.getElementById('inpPreRamp').value = cfg.preRampSec;
   engine.setAthleteConfig({ ftp: cfg.ftp, maxHr: cfg.maxHr });
+  engine.setTrainingConfig({ preRampSec: cfg.preRampSec, autoPauseEnabled: cfg.autoPauseEnabled });
   return cfg;
 }
 
@@ -478,11 +550,20 @@ function exportData(format) {
 }
 
 /* =========================================================================
-   EVENT WIRING: ENGINE <-> BLE <-> AUDIO <-> DOM
+   EVENT WIRING: ENGINE <-> BLE <-> STORAGE <-> AUDIO <-> DOM
    ========================================================================= */
 engine.addEventListener('state-change', (e) => {
-  updateHUD(e.detail);
-  drawChart(e.detail);
+  const s = e.detail;
+  updateHUD(s);
+  drawChart(s);
+
+  // Crash recovery autosave every 5 seconds while ride is active
+  if (s.status === 'RUNNING' || s.status === 'AUTO_PAUSED') {
+    if (s.elapsedSec > 0 && s.elapsedSec - lastSavedSessionSec >= 5) {
+      lastSavedSessionSec = s.elapsedSec;
+      saveActiveSession(engine.exportSessionState());
+    }
+  }
 });
 
 engine.addEventListener('workout-loaded', (e) => {
@@ -493,16 +574,25 @@ engine.addEventListener('workout-reset', () => {
   ble.resetLastSentErg();
   ble.releaseWakeLock();
   document.getElementById('countdownOverlay').classList.add('hidden');
+  lastSavedSessionSec = -1;
+  if (!suppressSessionClear) {
+    clearActiveSession();
+  }
 });
 
 engine.addEventListener('workout-start', (e) => {
   ensureAudio();
   ble.requestWakeLock();
   playBeep(880, 120);
+  document.getElementById('recoveryBanner').classList.add('hidden');
   if (ble.hasControlChar) {
     ble.sendStartOrResume();
     ble.resetLastSentErg();
-    ble.sendTargetPower(e.detail.targetWatts, { force: true });
+    if (e.detail.controlMode === 'SLOPE') {
+      ble.setSimulationGrade(e.detail.slopePercent, { force: true });
+    } else {
+      ble.sendTargetPower(e.detail.targetWatts, { force: true });
+    }
   }
 });
 
@@ -511,6 +601,22 @@ engine.addEventListener('workout-pause', () => {
   if (ble.hasControlChar) {
     ble.sendPause();
   }
+  if (engine.elapsedSec > 10) {
+    saveActiveSession(engine.exportSessionState());
+  }
+});
+
+engine.addEventListener('auto-pause', () => {
+  playBeep(440, 200);
+  showToast('Auto-Pauza aktivní – začni šlapat pro pokračování');
+  if (engine.elapsedSec > 10) {
+    saveActiveSession(engine.exportSessionState());
+  }
+});
+
+engine.addEventListener('auto-resume', () => {
+  playBeep(880, 150);
+  showToast('Soft Resume – plynulý návrat odporu (4 s)');
 });
 
 engine.addEventListener('workout-finish', () => {
@@ -520,6 +626,9 @@ engine.addEventListener('workout-finish', () => {
   if (ble.hasControlChar) {
     ble.sendStop();
   }
+  lastSavedSessionSec = -1;
+  clearActiveSession();
+  document.getElementById('recoveryBanner').classList.add('hidden');
 });
 
 engine.addEventListener('target-power', (e) => {
@@ -527,6 +636,10 @@ engine.addEventListener('target-power', (e) => {
   if (force || ble.lastSentErgWatts === null || Math.abs(watts - ble.lastSentErgWatts) >= 2) {
     ble.sendTargetPower(watts, { force });
   }
+});
+
+engine.addEventListener('simulation-grade', (e) => {
+  ble.setSimulationGrade(e.detail.gradePercent, { force: e.detail.force });
 });
 
 engine.addEventListener('countdown', (e) => {
@@ -547,7 +660,6 @@ engine.addEventListener('interval-change', (e) => {
 });
 
 engine.addEventListener('simulator-change', (e) => {
-  updateSimUI(e.detail.enabled);
   if (e.detail.enabled) {
     showToast('Simulátor zapnut – klikni na START pro test jízdy.');
   }
@@ -601,6 +713,7 @@ document.getElementById('btnMute').addEventListener('click', () => {
 });
 
 document.getElementById('btnSimToggle').addEventListener('click', () => engine.toggleSimulator());
+document.getElementById('btnSimCoast').addEventListener('click', () => engine.toggleSimCoast());
 document.getElementById('btnSmooth').addEventListener('click', () => engine.cyclePowerSmoothing());
 
 document.getElementById('btnStartPause').addEventListener('click', () => {
@@ -609,14 +722,25 @@ document.getElementById('btnStartPause').addEventListener('click', () => {
 });
 document.getElementById('btnPrevInterval').addEventListener('click', () => engine.prevInterval());
 document.getElementById('btnNextInterval').addEventListener('click', () => engine.nextInterval());
-document.getElementById('btnErgFree').addEventListener('click', () => engine.toggleErgMode());
+document.getElementById('btnExtendBlock').addEventListener('click', () => {
+  engine.extendCurrentBlock(300);
+  showToast('Aktuální blok prodloužen o +5 min');
+});
+document.getElementById('btnControlMode').addEventListener('click', () => {
+  engine.toggleControlMode();
+  showToast(
+    engine.controlMode === 'SLOPE'
+      ? `Režim SLOPE (${engine.slopePercent.toFixed(1)} %)`
+      : 'Režim ERG aktivní'
+  );
+});
 
 document.querySelectorAll('[data-bias]').forEach((btn) => {
   btn.addEventListener('click', () => engine.adjustBias(Number(btn.dataset.bias)));
 });
 
-document.querySelectorAll('[data-free-watts]').forEach((btn) => {
-  btn.addEventListener('click', () => engine.adjustFreeWatts(Number(btn.dataset.freeWatts)));
+document.querySelectorAll('[data-slope]').forEach((btn) => {
+  btn.addEventListener('click', () => engine.adjustSlope(Number(btn.dataset.slope)));
 });
 
 document.querySelectorAll('[data-export]').forEach((btn) => {
@@ -635,6 +759,22 @@ document.getElementById('btnConfirmReset').addEventListener('click', () => {
   engine.resetWorkout();
   closeModal('modalReset');
   showToast('Trénink byl resetován.');
+});
+
+document.getElementById('btnRecoverSession').addEventListener('click', () => {
+  if (!pendingRecoverySession) return;
+  engine.restoreSessionState(pendingRecoverySession);
+  lastSavedSessionSec = Math.floor(engine.elapsedSec);
+  pendingRecoverySession = null;
+  document.getElementById('recoveryBanner').classList.add('hidden');
+  showToast('Trénink obnoven – klikni na POKRAČOVAT');
+});
+
+document.getElementById('btnDiscardSession').addEventListener('click', async () => {
+  pendingRecoverySession = null;
+  document.getElementById('recoveryBanner').classList.add('hidden');
+  await clearActiveSession();
+  showToast('Uložený záznam zahozen.');
 });
 
 document.querySelectorAll('[data-intervals-range]').forEach((btn) => {
@@ -660,10 +800,27 @@ document.getElementById('btnClearBleLog').addEventListener('click', clearBleLog)
 
 document.getElementById('inpFtp').addEventListener('change', persistSettings);
 document.getElementById('inpMaxHr').addEventListener('change', persistSettings);
+document.getElementById('inpPreRamp').addEventListener('change', persistSettings);
+document.getElementById('inpAutoPause').addEventListener('change', persistSettings);
 
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible' && engine.isRunning) {
     ble.requestWakeLock();
+  } else if (
+    document.visibilityState === 'hidden' &&
+    (engine.status === 'RUNNING' || engine.status === 'AUTO_PAUSED') &&
+    engine.elapsedSec > 10
+  ) {
+    saveActiveSession(engine.exportSessionState());
+  }
+});
+
+window.addEventListener('pagehide', () => {
+  if (
+    (engine.status === 'RUNNING' || engine.status === 'AUTO_PAUSED') &&
+    engine.elapsedSec > 10
+  ) {
+    saveActiveSession(engine.exportSessionState());
   }
 });
 
@@ -675,14 +832,28 @@ window.addEventListener('resize', () => {
 /* =========================================================================
    BOOTSTRAP
    ========================================================================= */
-function bootstrap() {
+async function bootstrap() {
   applySavedSettings();
+  const savedSession = await loadActiveSession();
+
+  suppressSessionClear = true;
   const { name, steps } = buildTemplateWorkout('z2', engine.ftp);
   engine.loadWorkout(name, steps);
+  suppressSessionClear = false;
+
   resizeCanvases();
   drawChart(engine.getState());
   engine.startClock();
   roadView.start(() => engine.getState());
+
+  if (isRecoverableSession(savedSession)) {
+    pendingRecoverySession = savedSession;
+    const elapsedStr = formatMMSS(savedSession.elapsedSec);
+    document.getElementById('recoveryText').textContent =
+      `${savedSession.workoutName || 'Trénink'} • ${elapsedStr}`;
+    document.getElementById('btnRecoverSession').textContent = `Obnovit trénink (${elapsedStr})`;
+    document.getElementById('recoveryBanner').classList.remove('hidden');
+  }
 }
 
 if (document.readyState === 'complete') {

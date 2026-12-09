@@ -244,23 +244,42 @@ export function buildTemplateWorkout(key, ftp = 250) {
 }
 
 export function loadSettings() {
-  const defaults = { ftp: 250, maxHr: 185, athleteId: '0', apiKey: '' };
+  const defaults = {
+    ftp: 250,
+    maxHr: 185,
+    athleteId: '0',
+    apiKey: '',
+    preRampSec: 1.5,
+    autoPauseEnabled: true
+  };
   try {
     const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}');
     if (saved.ftp) defaults.ftp = Number(saved.ftp);
     if (saved.maxHr) defaults.maxHr = Number(saved.maxHr);
     if (saved.athleteId !== undefined) defaults.athleteId = saved.athleteId;
     if (saved.apiKey) defaults.apiKey = saved.apiKey;
+    if (saved.preRampSec !== undefined && Number.isFinite(Number(saved.preRampSec))) {
+      defaults.preRampSec = Math.round(Math.max(0, Math.min(3, Number(saved.preRampSec))) * 10) / 10;
+    }
+    if (typeof saved.autoPauseEnabled === 'boolean') {
+      defaults.autoPauseEnabled = saved.autoPauseEnabled;
+    }
   } catch (e) {}
   return defaults;
 }
 
-export function saveSettings({ ftp, maxHr, athleteId, apiKey }) {
+export function saveSettings({ ftp, maxHr, athleteId, apiKey, preRampSec, autoPauseEnabled }) {
+  const preRampRaw =
+    preRampSec !== undefined && preRampSec !== '' && Number.isFinite(Number(preRampSec))
+      ? Number(preRampSec)
+      : 1.5;
   const normalized = {
     ftp: Math.max(80, Math.min(600, Number(ftp) || 250)),
     maxHr: Math.max(120, Math.min(225, Number(maxHr) || 185)),
     athleteId: String(athleteId ?? '0').trim() || '0',
-    apiKey: String(apiKey ?? '').trim()
+    apiKey: String(apiKey ?? '').trim(),
+    preRampSec: Math.round(Math.max(0, Math.min(3, preRampRaw)) * 10) / 10,
+    autoPauseEnabled: autoPauseEnabled === undefined ? true : Boolean(autoPauseEnabled)
   };
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(normalized));

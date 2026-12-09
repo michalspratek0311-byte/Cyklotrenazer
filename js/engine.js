@@ -22,23 +22,79 @@ export function getZoneForWatts(watts, ftp = 250) {
  * Pure calculation of current target ERG/Free watts including ramp interpolation and bias.
  */
 export function computeTargetWatts({
-  ergMode,
-  freeTargetWatts,
+  ergMode = true,
+  freeTargetWatts = 180,
   steps,
   currentStepIdx,
   stepElapsedSec,
-  ergBiasPct
+  ergBiasPct,
+  intensityBias
 }) {
   if (!ergMode) return freeTargetWatts;
-  const step = steps[currentStepIdx];
+  const step = steps?.[currentStepIdx];
   if (!step) return 100;
 
+  const bias = intensityBias ?? ergBiasPct ?? 100;
   let base = step.startWatts;
   if (step.isRamp && step.duration > 0) {
-    const progress = Math.min(1, stepElapsedSec / step.duration);
+    const progress = Math.max(0, Math.min(1, stepElapsedSec / step.duration));
     base = step.startWatts + (step.endWatts - step.startWatts) * progress;
   }
-  return Math.max(30, Math.round(base * (ergBiasPct / 100)));
+  return Math.max(30, Math.round(base * (bias / 100)));
+}
+
+/**
+ * Pure ERG Pre-ramp decision: sends next block's target watts `preRampSec` early
+ * when running in ERG mode, unless paused or next block is a continuous ramp at same power.
+ */
+export function computePreRampTarget({
+  steps,
+  currentStepIdx,
+  stepRemainingSec,
+  intensityBias = 100,
+  preRampSec = 1.5,
+  status = 'RUNNING',
+  controlMode = 'ERG'
+}) {
+  if (
+    status !== 'RUNNING' ||
+    controlMode !== 'ERG' ||
+    preRampSec <= 0 ||
+    stepRemainingSec <= 0 ||
+    stepRemainingSec > preRampSec
+  ) {
+    return { active: false, targetWatts: null };
+  }
+
+  const currentStep = steps?.[currentStepIdx];
+  const nextStep = steps?.[currentStepIdx + 1];
+  if (!currentStep || !nextStep) {
+    return { active: false, targetWatts: null };
+  }
+
+  const currentEndWatts = Math.max(30, Math.round(currentStep.endWatts * (intensityBias / 100)));
+  const nextStartWatts = Math.max(30, Math.round(nextStep.startWatts * (intensityBias / 100)));
+
+  if (nextStep.isRamp && Math.abs(nextStartWatts - currentEndWatts) <= 1) {
+    return { active: false, targetWatts: null };
+  }
+
+  return { active: true, targetWatts: nextStartWatts };
+}
+
+/**
+ * Pure calculation of safe low ERG resistance during Auto-Pause.
+ */
+export function computeSafeResumeWatts(targetWatts, ftp = 250) {
+  return Math.max(30, Math.min(Math.round(targetWatts), Math.round((ftp || 250) * 0.45), 110));
+}
+
+/**
+ * Pure linear interpolation for 4s Soft Resume ramp.
+ */
+export function computeSoftResumeWatts({ startWatts, targetWatts, elapsedSec, durationSec = 4 }) {
+  const progress = durationSec > 0 ? Math.max(0, Math.min(1, elapsedSec / durationSec)) : 1;
+  return Math.max(30, Math.round(startWatts + (targetWatts - startWatts) * progress));
 }
 
 /**
@@ -98,7 +154,7 @@ export function buildExportContent(format, snapshot) {
     <Activity Sport="Biking">
       <Id>${startIso}</Id>
       <Lap StartTime="${startIso}">
-        <TotalTimeSeconds>${elapsedSec}</TotalTimeSeconds>
+        <TotalTimeSeconds>${Math.round(elapsedSec)}</TotalTimeSeconds>
         <DistanceMeters>${totalDistM}</DistanceMeters>
         <Intensity>Active</Intensity>
         <TriggerMethod>Manual</TriggerMethod>
@@ -117,12 +173,13 @@ export function buildExportContent(format, snapshot) {
 }
 
 /**
- * Core workout state machine, 1 Hz clock, ERG target computation, telemetry & simulator.
- * Communicates outward strictly via EventTarget events (no DOM dependencies).
+ * Core workout state machine with drift-free 250ms clock, 1 Hz telemetry,
+ * ERG/SLOPE control, Pre-ramp, Live Bias, +5m block extension, Auto-Pause & Soft Resume.
  */
 export class WorkoutEngine extends EventTarget {
-  constructor() {
+  constructor({ nowFn = () => Date.now() } = {}) {
     super();
+    this._nowFn = nowFn;
     this.ftp = 250;
     this.maxHr = 185;
 
@@ -130,13 +187,17 @@ export class WorkoutEngine extends EventTarget {
     this.workoutName = 'Vytrvalost Z2 (60 min)';
     this.steps = []; // { duration, startWatts, endWatts, isRamp, text, cadence }
     this.totalDuration = 0;
-    this.isRunning = false;
+    this.status = 'IDLE'; // 'IDLE' | 'RUNNING' | 'PAUSED' | 'AUTO_PAUSED' | 'FINISHED'
     this.elapsedSec = 0;
     this.currentStepIdx = 0;
     this.stepElapsedSec = 0;
-    this.ergMode = true;
-    this.ergBiasPct = 100;
-    this.freeTargetWatts = 180;
+
+    // Control & tuning
+    this.controlMode = 'ERG'; // 'ERG' | 'SLOPE'
+    this.slopePercent = 2.0; // -5.0 to +15.0
+    this.intensityBias = 100; // 50 to 150
+    this.preRampSec = 1.5; // 0 to 3
+    this.autoPauseEnabled = true;
 
     // Live sensor values
     this.rawPower = 0;
@@ -157,10 +218,30 @@ export class WorkoutEngine extends EventTarget {
 
     // Simulator
     this.simEnabled = false;
+    this.simCoast = false;
     this.simPower = 0;
     this.simHr = 105;
 
+    // Internal timers & state machines
     this._clockId = null;
+    this._lastTickMs = null;
+    this._lastTelemetrySec = 0;
+    this._lastCountdownNum = 0;
+    this._zeroCadenceSinceMs = null;
+    this._autoPauseSafeWatts = null;
+    this.softResume = null;
+  }
+
+  get isRunning() {
+    return this.status === 'RUNNING';
+  }
+
+  get ergMode() {
+    return this.controlMode === 'ERG';
+  }
+
+  get ergBiasPct() {
+    return this.intensityBias;
   }
 
   _emit(type, detail) {
@@ -169,7 +250,8 @@ export class WorkoutEngine extends EventTarget {
 
   startClock() {
     if (this._clockId !== null) return;
-    this._clockId = setInterval(() => this.tick(), 1000);
+    this._lastTickMs = this._nowFn();
+    this._clockId = setInterval(() => this.tick(), 250);
   }
 
   stopClock() {
@@ -177,30 +259,55 @@ export class WorkoutEngine extends EventTarget {
       clearInterval(this._clockId);
       this._clockId = null;
     }
+    this._lastTickMs = null;
   }
 
   getCurrentTargetWatts() {
     return computeTargetWatts({
-      ergMode: this.ergMode,
-      freeTargetWatts: this.freeTargetWatts,
+      ergMode: true,
       steps: this.steps,
       currentStepIdx: this.currentStepIdx,
       stepElapsedSec: this.stepElapsedSec,
-      ergBiasPct: this.ergBiasPct
+      intensityBias: this.intensityBias
     });
   }
 
-  getState() {
+  getState(nowMs = this._nowFn()) {
     const targetWatts = this.getCurrentTargetWatts();
     const zone = getZoneForWatts(this.displayPower > 10 ? this.displayPower : targetWatts, this.ftp);
     const currentStep = this.steps[this.currentStepIdx] || null;
     const nextStep = this.steps[this.currentStepIdx + 1] || null;
-    const nextTargetWatts = nextStep ? Math.round(nextStep.startWatts * (this.ergBiasPct / 100)) : null;
+    const nextTargetWatts = nextStep ? Math.max(30, Math.round(nextStep.startWatts * (this.intensityBias / 100))) : null;
     const nextZone = nextTargetWatts !== null ? getZoneForWatts(nextTargetWatts, this.ftp) : null;
     const stepRemainingSec = currentStep ? Math.max(0, currentStep.duration - this.stepElapsedSec) : 0;
     const totalRemainingSec = Math.max(0, this.totalDuration - this.elapsedSec);
-    const avgPower = this.elapsedSec > 0 ? Math.round(this.powerSum / this.elapsedSec) : 0;
+    const avgPower = this.elapsedSec >= 1 ? Math.round(this.powerSum / Math.floor(this.elapsedSec)) : 0;
     const np = this.npCount > 0 ? Math.round(Math.pow(this.npSum4 / this.npCount, 0.25)) : avgPower;
+
+    let softResumeActive = false;
+    let softResumeProgress = 0;
+    let softResumeWatts = null;
+    if (this.softResume?.active) {
+      const softElapsed = Math.max(0, (nowMs - this.softResume.startMs) / 1000);
+      softResumeActive = true;
+      softResumeProgress = Math.min(1, softElapsed / this.softResume.durationSec);
+      softResumeWatts = computeSoftResumeWatts({
+        startWatts: this.softResume.startWatts,
+        targetWatts,
+        elapsedSec: softElapsed,
+        durationSec: this.softResume.durationSec
+      });
+    }
+
+    const preRamp = computePreRampTarget({
+      steps: this.steps,
+      currentStepIdx: this.currentStepIdx,
+      stepRemainingSec,
+      intensityBias: this.intensityBias,
+      preRampSec: this.preRampSec,
+      status: this.status,
+      controlMode: this.controlMode
+    });
 
     return {
       ftp: this.ftp,
@@ -208,13 +315,19 @@ export class WorkoutEngine extends EventTarget {
       workoutName: this.workoutName,
       steps: this.steps,
       totalDuration: this.totalDuration,
+      status: this.status,
       isRunning: this.isRunning,
-      elapsedSec: this.elapsedSec,
+      elapsedSec: Math.floor(this.elapsedSec),
+      elapsedSecExact: this.elapsedSec,
       currentStepIdx: this.currentStepIdx,
       stepElapsedSec: this.stepElapsedSec,
+      controlMode: this.controlMode,
       ergMode: this.ergMode,
-      ergBiasPct: this.ergBiasPct,
-      freeTargetWatts: this.freeTargetWatts,
+      slopePercent: this.slopePercent,
+      intensityBias: this.intensityBias,
+      ergBiasPct: this.intensityBias,
+      preRampSec: this.preRampSec,
+      autoPauseEnabled: this.autoPauseEnabled,
       rawPower: this.rawPower,
       smoothWindow: this.smoothWindow,
       displayPower: this.displayPower,
@@ -224,6 +337,7 @@ export class WorkoutEngine extends EventTarget {
       distanceKm: this.distanceKm,
       records: this.records,
       simEnabled: this.simEnabled,
+      simCoast: this.simCoast,
       targetWatts,
       zone,
       currentStep,
@@ -233,7 +347,11 @@ export class WorkoutEngine extends EventTarget {
       stepRemainingSec,
       totalRemainingSec,
       avgPower,
-      np
+      np,
+      softResumeActive,
+      softResumeProgress,
+      softResumeWatts,
+      preRampActive: preRamp.active
     };
   }
 
@@ -243,18 +361,29 @@ export class WorkoutEngine extends EventTarget {
     this._emit('state-change', this.getState());
   }
 
+  setTrainingConfig({ preRampSec, autoPauseEnabled }) {
+    if (preRampSec !== undefined && Number.isFinite(Number(preRampSec))) {
+      this.preRampSec = Math.round(Math.max(0, Math.min(3, Number(preRampSec))) * 10) / 10;
+    }
+    if (autoPauseEnabled !== undefined) {
+      this.autoPauseEnabled = Boolean(autoPauseEnabled);
+      if (!this.autoPauseEnabled) this._zeroCadenceSinceMs = null;
+    }
+    this._emit('state-change', this.getState());
+  }
+
   loadWorkout(name, steps) {
     this.workoutName = name;
-    this.steps = steps;
-    this.totalDuration = steps.reduce((acc, s) => acc + s.duration, 0);
+    this.steps = steps.map((s) => ({ ...s }));
+    this.totalDuration = this.steps.reduce((acc, s) => acc + s.duration, 0);
     this._resetStateOnly();
     this._emit('workout-reset', {});
-    this._emit('workout-loaded', { name, steps });
+    this._emit('workout-loaded', { name, steps: this.steps });
     this._emit('state-change', this.getState());
   }
 
   _resetStateOnly() {
-    this.isRunning = false;
+    this.status = 'IDLE';
     this.elapsedSec = 0;
     this.currentStepIdx = 0;
     this.stepElapsedSec = 0;
@@ -264,6 +393,12 @@ export class WorkoutEngine extends EventTarget {
     this.npCount = 0;
     this.powerSum = 0;
     this.distanceKm = 0;
+    this._lastTelemetrySec = 0;
+    this._lastCountdownNum = 0;
+    this._zeroCadenceSinceMs = null;
+    this._autoPauseSafeWatts = null;
+    this.softResume = null;
+    this._lastTickMs = this._nowFn();
   }
 
   resetWorkout() {
@@ -272,32 +407,77 @@ export class WorkoutEngine extends EventTarget {
     this._emit('state-change', this.getState());
   }
 
-  toggleStartPause() {
-    this.isRunning = !this.isRunning;
-    if (this.isRunning) {
-      this._emit('workout-start', { targetWatts: this.getCurrentTargetWatts() });
-    } else {
-      this._emit('workout-pause', {});
+  _startSoftResume(startWatts, nowMs) {
+    const targetWatts = this.getCurrentTargetWatts();
+    if (this.controlMode !== 'ERG' || targetWatts <= startWatts) {
+      this.softResume = null;
+      return targetWatts;
     }
-    this._emit('state-change', this.getState());
+    this.softResume = {
+      active: true,
+      startMs: nowMs,
+      startWatts,
+      durationSec: 4,
+      lastSentStep: 0
+    };
+    return startWatts;
   }
 
-  nextInterval() {
+  toggleStartPause(nowMs = this._nowFn()) {
+    if (this.status === 'RUNNING') {
+      this.status = 'PAUSED';
+      this.softResume = null;
+      this._zeroCadenceSinceMs = null;
+      this._emit('workout-pause', {});
+      this._emit('state-change', this.getState(nowMs));
+      return;
+    }
+
+    const wasPaused = this.status === 'PAUSED' || this.status === 'AUTO_PAUSED';
+    if (this.status === 'FINISHED') {
+      this._resetStateOnly();
+    }
+
+    this.status = 'RUNNING';
+    this._lastTickMs = nowMs;
+    this._zeroCadenceSinceMs = null;
+
+    let initialWatts = this.getCurrentTargetWatts();
+    if (wasPaused && this.controlMode === 'ERG') {
+      const startW = this._autoPauseSafeWatts ?? computeSafeResumeWatts(initialWatts, this.ftp);
+      initialWatts = this._startSoftResume(startW, nowMs);
+      this._autoPauseSafeWatts = null;
+    } else {
+      this.softResume = null;
+    }
+
+    this._emit('workout-start', {
+      targetWatts: initialWatts,
+      controlMode: this.controlMode,
+      slopePercent: this.slopePercent
+    });
+    this._emit('state-change', this.getState(nowMs));
+  }
+
+  nextInterval(nowMs = this._nowFn()) {
     if (this.currentStepIdx < this.steps.length - 1) {
-      const rem = this.steps[this.currentStepIdx].duration - this.stepElapsedSec;
+      const rem = Math.max(0, this.steps[this.currentStepIdx].duration - this.stepElapsedSec);
       this.elapsedSec += rem;
+      this._lastTelemetrySec = Math.floor(this.elapsedSec);
       this.currentStepIdx++;
       this.stepElapsedSec = 0;
+      this._lastCountdownNum = 0;
+      this.softResume = null;
       const targetWatts = this.getCurrentTargetWatts();
-      if (this.isRunning) {
+      if (this.status === 'RUNNING' && this.controlMode === 'ERG') {
         this._emit('target-power', { watts: targetWatts, force: true });
       }
       this._emit('interval-change', { manual: true });
-      this._emit('state-change', this.getState());
+      this._emit('state-change', this.getState(nowMs));
     }
   }
 
-  prevInterval() {
+  prevInterval(nowMs = this._nowFn()) {
     if (this.stepElapsedSec > 5) {
       this.elapsedSec -= this.stepElapsedSec;
       this.stepElapsedSec = 0;
@@ -308,54 +488,97 @@ export class WorkoutEngine extends EventTarget {
       this.stepElapsedSec = 0;
     }
     this.elapsedSec = Math.max(0, this.elapsedSec);
-    if (this.isRunning) {
+    this._lastTelemetrySec = Math.floor(this.elapsedSec);
+    this._lastCountdownNum = 0;
+    this.softResume = null;
+    if (this.status === 'RUNNING' && this.controlMode === 'ERG') {
       this._emit('target-power', { watts: this.getCurrentTargetWatts(), force: true });
     }
-    this._emit('state-change', this.getState());
+    this._emit('state-change', this.getState(nowMs));
   }
 
-  adjustBias(delta) {
-    this.ergBiasPct = Math.max(50, Math.min(150, this.ergBiasPct + delta));
-    if (this.isRunning) {
+  adjustBias(delta, nowMs = this._nowFn()) {
+    this.intensityBias = Math.max(50, Math.min(150, this.intensityBias + delta));
+    if (this.status === 'RUNNING' && this.controlMode === 'ERG' && !this.softResume?.active) {
       this._emit('target-power', { watts: this.getCurrentTargetWatts(), force: true });
     }
-    this._emit('state-change', this.getState());
+    this._emit('state-change', this.getState(nowMs));
   }
 
-  adjustFreeWatts(delta) {
-    this.freeTargetWatts = Math.max(40, Math.min(1200, this.freeTargetWatts + delta));
-    if (this.isRunning) {
-      this._emit('target-power', { watts: this.freeTargetWatts, force: true });
-    }
-    this._emit('state-change', this.getState());
+  extendCurrentBlock(extraSec = 300, nowMs = this._nowFn()) {
+    const step = this.steps[this.currentStepIdx];
+    if (!step || extraSec <= 0) return;
+    this.steps[this.currentStepIdx] = {
+      ...step,
+      duration: step.duration + extraSec
+    };
+    this.totalDuration += extraSec;
+    this._lastCountdownNum = 0;
+    this._emit('state-change', this.getState(nowMs));
   }
 
-  toggleErgMode() {
-    this.ergMode = !this.ergMode;
-    if (!this.ergMode) {
-      this.freeTargetWatts = computeTargetWatts({
-        ergMode: true,
-        freeTargetWatts: this.freeTargetWatts,
-        steps: this.steps,
-        currentStepIdx: this.currentStepIdx,
-        stepElapsedSec: this.stepElapsedSec,
-        ergBiasPct: this.ergBiasPct
-      });
+  setControlMode(mode, nowMs = this._nowFn()) {
+    if (mode !== 'ERG' && mode !== 'SLOPE') return;
+    if (this.controlMode === mode) return;
+    this.controlMode = mode;
+
+    if (mode === 'SLOPE') {
+      this.softResume = null;
+      this._emit('simulation-grade', { gradePercent: this.slopePercent, force: true });
+    } else {
+      const targetWatts = this.getCurrentTargetWatts();
+      if (this.status === 'RUNNING') {
+        if (targetWatts - this.rawPower > 40) {
+          const startW = Math.max(
+            30,
+            Math.min(
+              targetWatts,
+              this.rawPower > 30 ? this.rawPower : computeSafeResumeWatts(targetWatts, this.ftp)
+            )
+          );
+          const initialW = this._startSoftResume(startW, nowMs);
+          this._emit('target-power', { watts: initialW, force: true, softResume: Boolean(this.softResume) });
+        } else {
+          this.softResume = null;
+          this._emit('target-power', { watts: targetWatts, force: true });
+        }
+      }
     }
-    if (this.isRunning) {
-      this._emit('target-power', { watts: this.getCurrentTargetWatts(), force: true });
+    this._emit('state-change', this.getState(nowMs));
+  }
+
+  toggleControlMode(nowMs = this._nowFn()) {
+    this.setControlMode(this.controlMode === 'ERG' ? 'SLOPE' : 'ERG', nowMs);
+  }
+
+  adjustSlope(delta, nowMs = this._nowFn()) {
+    const next = Math.max(-5.0, Math.min(15.0, this.slopePercent + delta));
+    this.slopePercent = Math.round(next * 10) / 10;
+    if (this.controlMode === 'SLOPE') {
+      this._emit('simulation-grade', { gradePercent: this.slopePercent, force: true });
     }
-    this._emit('state-change', this.getState());
+    this._emit('state-change', this.getState(nowMs));
   }
 
   toggleSimulator() {
     this.simEnabled = !this.simEnabled;
     if (!this.simEnabled) {
+      this.simCoast = false;
       this.ingestPowerSample(0);
       this.cadence = 0;
     }
     this._emit('simulator-change', { enabled: this.simEnabled });
     this._emit('state-change', this.getState());
+  }
+
+  setSimCoast(enabled) {
+    this.simCoast = Boolean(enabled);
+    this._emit('state-change', this.getState());
+  }
+
+  toggleSimCoast() {
+    this.setSimCoast(!this.simCoast);
+    return this.simCoast;
   }
 
   cyclePowerSmoothing() {
@@ -390,84 +613,263 @@ export class WorkoutEngine extends EventTarget {
     this.hr = bpm;
   }
 
-  tick() {
+  exportSessionState() {
+    return {
+      workoutName: this.workoutName,
+      steps: this.steps.map((s) => ({ ...s })),
+      totalDuration: this.totalDuration,
+      elapsedSec: Math.floor(this.elapsedSec),
+      blockIndex: this.currentStepIdx,
+      blockElapsedSec: this.stepElapsedSec,
+      intensityBias: this.intensityBias,
+      controlMode: this.controlMode,
+      slopePercent: this.slopePercent,
+      ftp: this.ftp,
+      maxHr: this.maxHr,
+      distanceKm: this.distanceKm,
+      powerSum: this.powerSum,
+      npSum4: this.npSum4,
+      npCount: this.npCount,
+      rolling30s: [...this.rolling30s],
+      samples: this.records.slice(),
+      updatedAt: this._nowFn()
+    };
+  }
+
+  restoreSessionState(saved) {
+    if (!saved || !Array.isArray(saved.steps) || saved.steps.length === 0) return false;
+    this.workoutName = saved.workoutName || 'Obnovený trénink';
+    this.steps = saved.steps.map((s) => ({ ...s }));
+    this.totalDuration = this.steps.reduce((acc, s) => acc + s.duration, 0);
+    this.currentStepIdx = Math.max(0, Math.min(this.steps.length - 1, Number(saved.blockIndex) || 0));
+    this.stepElapsedSec = Math.max(0, Number(saved.blockElapsedSec) || 0);
+    this.elapsedSec = Math.max(0, Number(saved.elapsedSec) || 0);
+    this.intensityBias = Math.max(50, Math.min(150, Number(saved.intensityBias) || 100));
+    this.controlMode = saved.controlMode === 'SLOPE' ? 'SLOPE' : 'ERG';
+    this.slopePercent = Math.max(-5.0, Math.min(15.0, Number(saved.slopePercent) ?? 2.0));
+    this.distanceKm = Number(saved.distanceKm) || 0;
+    this.powerSum = Number(saved.powerSum) || 0;
+    this.npSum4 = Number(saved.npSum4) || 0;
+    this.npCount = Number(saved.npCount) || 0;
+    this.rolling30s = Array.isArray(saved.rolling30s) ? [...saved.rolling30s] : [];
+    this.records = Array.isArray(saved.samples) ? saved.samples.slice() : [];
+    this._lastTelemetrySec = Math.floor(this.elapsedSec);
+    this._lastCountdownNum = 0;
+    this._zeroCadenceSinceMs = null;
+    this._autoPauseSafeWatts = null;
+    this.softResume = null;
+    this.status = 'PAUSED';
+    this._lastTickMs = this._nowFn();
+
+    this._emit('workout-loaded', { name: this.workoutName, steps: this.steps });
+    this._emit('state-change', this.getState());
+    return true;
+  }
+
+  tick(nowMs = this._nowFn()) {
+    const dtSec =
+      this._lastTickMs === null
+        ? 0.25
+        : Math.max(0, Math.min(2.0, (nowMs - this._lastTickMs) / 1000));
+    this._lastTickMs = nowMs;
+
     const targetW = this.getCurrentTargetWatts();
 
     // Simulator update
     if (this.simEnabled) {
-      if (this.isRunning) {
-        const noise = (Math.random() - 0.5) * 10;
-        this.simPower += (targetW - this.simPower) * 0.35 + noise;
+      if (this.simCoast) {
+        this.cadence = 0;
+        const decay = Math.pow(0.25, dtSec);
+        this.simPower = this.simPower < 5 ? 0 : this.simPower * decay;
+        this.ingestPowerSample(Math.round(this.simPower));
+        const hrAlpha = 1 - Math.pow(0.96, dtSec);
+        this.simHr += (95 - this.simHr) * hrAlpha;
+        this.hr = Math.round(this.simHr);
+      } else if (this.status === 'RUNNING' || this.status === 'AUTO_PAUSED') {
+        let simTargetW = targetW;
+        if (this.controlMode === 'SLOPE') {
+          simTargetW = Math.max(
+            60,
+            Math.min(this.ftp * 1.4, this.ftp * (0.62 + this.slopePercent * 0.045))
+          );
+        } else if (this.softResume?.active) {
+          const softElapsed = Math.max(0, (nowMs - this.softResume.startMs) / 1000);
+          simTargetW = computeSoftResumeWatts({
+            startWatts: this.softResume.startWatts,
+            targetWatts: targetW,
+            elapsedSec: softElapsed,
+            durationSec: this.softResume.durationSec
+          });
+        }
+
+        const pwrAlpha = 1 - Math.pow(0.65, dtSec);
+        const noise = (Math.random() - 0.5) * 8;
+        this.simPower += (simTargetW - this.simPower) * pwrAlpha + noise * Math.min(1, dtSec * 2);
         this.ingestPowerSample(Math.max(0, Math.round(this.simPower)));
 
         const step = this.steps[this.currentStepIdx];
         const targetCad =
           step?.cadence && typeof step.cadence === 'number'
             ? step.cadence
-            : targetW > this.ftp
+            : simTargetW > this.ftp
               ? 96
               : 90;
         this.cadence = Math.round(targetCad + (Math.random() - 0.5) * 4);
 
         const intensity = Math.min(1.25, this.displayPower / this.ftp);
         const targetHr = 95 + intensity * (this.maxHr - 105);
-        this.simHr += (targetHr - this.simHr) * 0.04;
+        const hrAlpha = 1 - Math.pow(0.96, dtSec);
+        this.simHr += (targetHr - this.simHr) * hrAlpha;
         this.hr = Math.round(this.simHr);
       } else {
-        this.simPower *= 0.6;
+        this.simPower *= Math.pow(0.6, dtSec);
         this.ingestPowerSample(Math.round(this.simPower));
         this.cadence = 0;
       }
     }
 
-    if (this.isRunning && this.steps.length > 0) {
-      this.elapsedSec++;
-      this.stepElapsedSec++;
-      this.distanceKm += this.speedKmh / 3600;
+    // Auto-Pause & Auto-Resume evaluation
+    if (this.status === 'RUNNING' && this.autoPauseEnabled) {
+      if (this.cadence === 0) {
+        if (this._zeroCadenceSinceMs === null) {
+          this._zeroCadenceSinceMs = nowMs;
+        } else if (nowMs - this._zeroCadenceSinceMs >= 3000) {
+          this.status = 'AUTO_PAUSED';
+          this.softResume = null;
+          this._zeroCadenceSinceMs = null;
+          const safeWatts = computeSafeResumeWatts(targetW, this.ftp);
+          this._autoPauseSafeWatts = safeWatts;
+          if (this.controlMode === 'ERG') {
+            this._emit('target-power', { watts: safeWatts, force: true });
+          }
+          this._emit('auto-pause', { safeWatts });
+          this._emit('state-change', this.getState(nowMs));
+          return;
+        }
+      } else {
+        this._zeroCadenceSinceMs = null;
+      }
+    } else if (this.status === 'AUTO_PAUSED') {
+      if (this.cadence >= 25 || this.rawPower >= 30) {
+        this.status = 'RUNNING';
+        this._zeroCadenceSinceMs = null;
+        const startW = this._autoPauseSafeWatts ?? computeSafeResumeWatts(targetW, this.ftp);
+        this._autoPauseSafeWatts = null;
+        const initialW = this._startSoftResume(startW, nowMs);
+        if (this.controlMode === 'ERG') {
+          this._emit('target-power', {
+            watts: initialW,
+            force: true,
+            softResume: Boolean(this.softResume)
+          });
+        }
+        this._emit('auto-resume', { softResumeActive: Boolean(this.softResume) });
+      }
+    }
 
-      // Telemetry & NP calculation
-      this.powerSum += this.rawPower;
-      this.rolling30s.push(this.rawPower);
-      if (this.rolling30s.length > 30) this.rolling30s.shift();
-      if (this.rolling30s.length === 30) {
-        const avg30 = this.rolling30s.reduce((a, b) => a + b, 0) / 30;
-        this.npSum4 += Math.pow(avg30, 4);
-        this.npCount++;
+    // Active workout progression & 1 Hz telemetry logging
+    if (this.status === 'RUNNING' && this.steps.length > 0) {
+      this.elapsedSec += dtSec;
+      this.stepElapsedSec += dtSec;
+      this.distanceKm += (this.speedKmh * dtSec) / 3600;
+
+      // Record exactly 1 Hz telemetry samples regardless of 250ms tick rate
+      const wholeSec = Math.floor(this.elapsedSec);
+      while (this._lastTelemetrySec < wholeSec) {
+        this._lastTelemetrySec++;
+        this.powerSum += this.rawPower;
+        this.rolling30s.push(this.rawPower);
+        if (this.rolling30s.length > 30) this.rolling30s.shift();
+        if (this.rolling30s.length === 30) {
+          const avg30 = this.rolling30s.reduce((a, b) => a + b, 0) / 30;
+          this.npSum4 += Math.pow(avg30, 4);
+          this.npCount++;
+        }
+
+        this.records.push({
+          time: new Date(nowMs).toISOString(),
+          sec: this._lastTelemetrySec,
+          power: this.rawPower,
+          target: this.getCurrentTargetWatts(),
+          cadence: this.cadence,
+          hr: this.hr,
+          speed: this.speedKmh,
+          dist: this.distanceKm
+        });
       }
 
-      this.records.push({
-        time: new Date().toISOString(),
-        sec: this.elapsedSec,
-        power: this.rawPower,
-        target: targetW,
-        cadence: this.cadence,
-        hr: this.hr,
-        speed: this.speedKmh,
-        dist: this.distanceKm
-      });
-
       // Step transition & 3-2-1 countdown
-      const step = this.steps[this.currentStepIdx];
-      const rem = step.duration - this.stepElapsedSec;
-
-      this._emit('countdown', { remaining: rem <= 3 && rem > 0 ? rem : 0 });
+      let step = this.steps[this.currentStepIdx];
+      let rem = step.duration - this.stepElapsedSec;
 
       if (rem <= 0) {
+        const overshoot = Math.max(0, -rem);
         if (this.currentStepIdx < this.steps.length - 1) {
           this.currentStepIdx++;
-          this.stepElapsedSec = 0;
+          this.stepElapsedSec = overshoot;
+          this._lastCountdownNum = 0;
           this._emit('interval-change', { manual: false });
+          step = this.steps[this.currentStepIdx];
+          rem = step.duration - this.stepElapsedSec;
         } else {
-          this.isRunning = false;
+          this.stepElapsedSec = step.duration;
+          this.elapsedSec = this.totalDuration;
+          this.status = 'FINISHED';
+          this.softResume = null;
+          this._lastCountdownNum = 0;
+          this._emit('countdown', { remaining: 0 });
           this._emit('workout-finish', {});
+          this._emit('state-change', this.getState(nowMs));
+          return;
         }
       }
 
-      // Send ERG update (every second on ramps if changed >= 2W, or immediately on step change)
-      const newTarget = this.getCurrentTargetWatts();
-      this._emit('target-power', { watts: newTarget, force: false });
+      const cdNum = rem > 0 && rem <= 3 ? Math.ceil(rem) : 0;
+      if (cdNum !== this._lastCountdownNum) {
+        this._lastCountdownNum = cdNum;
+        this._emit('countdown', { remaining: cdNum });
+      }
+
+      // ERG trainer command dispatch (Soft Resume > Pre-ramp > Normal ERG)
+      if (this.controlMode === 'ERG') {
+        const currentTarget = this.getCurrentTargetWatts();
+        if (this.softResume?.active) {
+          const softElapsed = Math.max(0, (nowMs - this.softResume.startMs) / 1000);
+          if (softElapsed >= this.softResume.durationSec) {
+            this.softResume = null;
+            this._emit('target-power', { watts: currentTarget, force: true });
+          } else {
+            const stepIdx = Math.floor(softElapsed / 0.5);
+            if (stepIdx > this.softResume.lastSentStep) {
+              this.softResume.lastSentStep = stepIdx;
+              const softW = computeSoftResumeWatts({
+                startWatts: this.softResume.startWatts,
+                targetWatts: currentTarget,
+                elapsedSec: softElapsed,
+                durationSec: this.softResume.durationSec
+              });
+              this._emit('target-power', { watts: softW, force: true, softResume: true });
+            }
+          }
+        } else {
+          const preRamp = computePreRampTarget({
+            steps: this.steps,
+            currentStepIdx: this.currentStepIdx,
+            stepRemainingSec: rem,
+            intensityBias: this.intensityBias,
+            preRampSec: this.preRampSec,
+            status: this.status,
+            controlMode: this.controlMode
+          });
+          if (preRamp.active) {
+            this._emit('target-power', { watts: preRamp.targetWatts, force: false, preRamp: true });
+          } else {
+            this._emit('target-power', { watts: currentTarget, force: false });
+          }
+        }
+      }
     }
 
-    this._emit('state-change', this.getState());
+    this._emit('state-change', this.getState(nowMs));
   }
 }
