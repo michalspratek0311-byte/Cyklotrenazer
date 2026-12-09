@@ -6,7 +6,7 @@ const MAPLIBRE_CSS_URL = `https://unpkg.com/maplibre-gl@${MAPLIBRE_VERSION}/dist
 
 let maplibrePromise = null;
 
-function ensureMapLibreLoaded() {
+function ensureMapLibreLoaded(timeoutMs = 8000) {
   if (typeof window === 'undefined') return Promise.resolve(null);
   if (window.maplibregl) return Promise.resolve(window.maplibregl);
   if (maplibrePromise) return maplibrePromise;
@@ -22,11 +22,42 @@ function ensureMapLibreLoaded() {
     const script = document.createElement('script');
     script.src = MAPLIBRE_JS_URL;
     script.async = true;
-    script.onload = () => {
-      if (window.maplibregl) resolve(window.maplibregl);
-      else reject(new Error('MapLibre GL se nenačetlo.'));
+
+    let settled = false;
+    const cleanup = () => {
+      if (timerId !== null) {
+        clearTimeout(timerId);
+        timerId = null;
+      }
+      script.onload = null;
+      script.onerror = null;
     };
-    script.onerror = () => reject(new Error('Nepodařilo se načíst MapLibre GL z CDN.'));
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (script.parentNode) script.parentNode.removeChild(script);
+      maplibrePromise = null;
+      reject(err);
+    };
+
+    let timerId = setTimeout(() => {
+      fail(new Error('Časový limit načtení MapLibre GL z CDN vypršel.'));
+    }, timeoutMs);
+
+    script.onload = () => {
+      if (settled) return;
+      if (window.maplibregl) {
+        settled = true;
+        cleanup();
+        resolve(window.maplibregl);
+      } else {
+        fail(new Error('MapLibre GL se nenačetlo.'));
+      }
+    };
+    script.onerror = () => {
+      fail(new Error('Nepodařilo se načíst MapLibre GL z CDN.'));
+    };
     document.head.appendChild(script);
   });
 
@@ -80,6 +111,9 @@ export function createGpx3DView(container, callbacks = {}) {
           <div class="text-3xl mb-1">🏔️</div>
           <div id="gpxPlaceholderTitle" class="text-sm sm:text-base font-extrabold text-white">3D GPX Mapa (MapLibre GL)</div>
           <p id="gpxPlaceholderDesc" class="text-xs text-slate-400 mt-1 max-w-md">Nahraj vlastní .GPX soubor nebo klikni na „Demo stoupání“ pro okamžitou jízdu v 3D terénu.</p>
+          <button id="btnRetryMapLibre" class="hidden mt-1.5 min-h-[56px] min-w-[56px] px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-extrabold transition shadow pointer-events-auto">
+            Zkusit znovu
+          </button>
         </div>
 
         <!-- Top Floating Telemetry Strip -->
@@ -141,6 +175,7 @@ export function createGpx3DView(container, callbacks = {}) {
   const placeholder = container.querySelector('#gpxMapPlaceholder');
   const placeholderTitle = container.querySelector('#gpxPlaceholderTitle');
   const placeholderDesc = container.querySelector('#gpxPlaceholderDesc');
+  const btnRetryMapLibre = container.querySelector('#btnRetryMapLibre');
   const routeTitle = container.querySelector('#gpxRouteTitle');
   const routeStats = container.querySelector('#gpxRouteStats');
   const gradeBadge = container.querySelector('#gpxGradeBadge');
@@ -158,7 +193,7 @@ export function createGpx3DView(container, callbacks = {}) {
   let active = false;
   let map = null;
   let mapReady = false;
-  let mapFailed = false;
+  let mapLoading = false;
   let riderMarker = null;
   let cameraMode = 'chase'; // 'chase' | 'overview'
   let currentRoute = null;
@@ -192,7 +227,13 @@ export function createGpx3DView(container, callbacks = {}) {
   }
 
   function drawElevationProfile(route, currentDistM) {
-    resizeProfileCanvas();
+    if (profileCanvas.width === 0 || profileCanvas.height === 0) {
+      const rect = profileCanvas.parentElement?.getBoundingClientRect();
+      if (rect && rect.width > 0 && rect.height > 0) {
+        profileCanvas.width = Math.round(rect.width);
+        profileCanvas.height = Math.round(rect.height);
+      }
+    }
     const w = profileCanvas.width;
     const h = profileCanvas.height;
     if (!w || !h || !route || route.points.length < 2) {
@@ -314,7 +355,9 @@ export function createGpx3DView(container, callbacks = {}) {
   }
 
   async function initMap() {
-    if (map || mapFailed) return;
+    if (map || mapLoading) return;
+    mapLoading = true;
+    btnRetryMapLibre.classList.add('hidden');
     try {
       const maplibregl = await ensureMapLibreLoaded();
       if (!maplibregl) throw new Error('MapLibre GL nedostupné.');
@@ -413,10 +456,12 @@ export function createGpx3DView(container, callbacks = {}) {
         }
       });
     } catch (err) {
-      mapFailed = true;
       placeholderTitle.textContent = '3D mapa offline / bez WebGL';
       placeholderDesc.textContent =
         'Výškový profil a fyzikální sklon GPX nadále běží v reálném čase.';
+      btnRetryMapLibre.classList.remove('hidden');
+    } finally {
+      mapLoading = false;
     }
   }
 
@@ -470,6 +515,10 @@ export function createGpx3DView(container, callbacks = {}) {
     callbacks.onToggleSlopeSync?.();
   });
 
+  btnRetryMapLibre.addEventListener('click', () => {
+    initMap();
+  });
+
   function setActive(isActive) {
     active = Boolean(isActive);
     if (active) {
@@ -478,9 +527,7 @@ export function createGpx3DView(container, callbacks = {}) {
     }
   }
 
-  function render(s) {
-    if (!active) return;
-
+  function renderRouteState(s) {
     currentRoute = s.gpxRoute || null;
     updateSlopeSyncUI(s.gpxSlopeToTrainer, s.controlMode);
     speedVal.textContent = s.speedKmh.toFixed(1);
@@ -527,7 +574,8 @@ export function createGpx3DView(container, callbacks = {}) {
       gradeVal.parentElement.className = 'text-sm sm:text-base font-black text-emerald-400';
     }
 
-    drawElevationProfile(currentRoute, s.virtualDistanceM);
+    const routeDist = s.gpxRouteDistanceM ?? s.virtualDistanceM;
+    drawElevationProfile(currentRoute, routeDist);
 
     if (map && mapReady && pt) {
       if (riderMarker) {
@@ -538,7 +586,7 @@ export function createGpx3DView(container, callbacks = {}) {
         riddenSrc.setData(buildRiddenGeoJson(currentRoute, pt.distanceM, pt));
       }
 
-      if (cameraMode === 'chase') {
+      if (active && cameraMode === 'chase') {
         const nowMs = performance.now();
         if (nowMs - lastCameraUpdateMs >= 200) {
           lastCameraUpdateMs = nowMs;
@@ -561,8 +609,21 @@ export function createGpx3DView(container, callbacks = {}) {
     }
   }
 
+  function render(s) {
+    if (!active) return;
+    renderRouteState(s);
+  }
+
+  function syncRoute(s) {
+    lastDrawnRoute = null;
+    smoothedBearing = null;
+    renderRouteState(s);
+  }
+
   return {
     setActive,
-    render
+    render,
+    resize: resizeProfileCanvas,
+    syncRoute
   };
 }

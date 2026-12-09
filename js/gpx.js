@@ -98,6 +98,14 @@ function computeBearingDeg(lat1, lon1, lat2, lon2) {
 function unwrapXmlText(raw) {
   return String(raw || '')
     .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
+    .replace(/&#(\d+);/g, (_, dec) => {
+      const cp = Number(dec);
+      return Number.isInteger(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
+    })
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => {
+      const cp = parseInt(hex, 16);
+      return Number.isInteger(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
+    })
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
     .replace(/&quot;/g, '"')
@@ -106,23 +114,11 @@ function unwrapXmlText(raw) {
     .trim();
 }
 
-/**
- * Pure JS GPX XML parser (no DOMParser). Computes Haversine distances,
- * elevation gain, bearing, and smoothed grade over ~80 m window.
- * @param {string} xmlString
- */
-export function parseGpxXml(xmlString) {
-  const cleaned = String(xmlString || '').replace(/<!--[\s\S]*?-->/g, '');
-  const trkNameMatch = cleaned.match(/<trk\b[^>]*>[\s\S]*?<name\b[^>]*>([\s\S]*?)<\/name>/i);
-  const anyNameMatch = cleaned.match(/<name\b[^>]*>([\s\S]*?)<\/name>/i);
-  const name = unwrapXmlText(trkNameMatch?.[1] || anyNameMatch?.[1] || '') || 'GPX Trasa';
-
-  const rawPoints = [];
-  const trkptRe = /<trkpt\b([^>]*?)(?:\/>|>([\s\S]*?)<\/trkpt>)/gi;
+function extractGpxPointsFromBlock(blockXml, tagName, segStartFirst = false) {
+  const pts = [];
+  const ptRe = new RegExp(`<${tagName}\\b([^>]*?)(?:\\/>|>([\\s\\S]*?)<\\/${tagName}>)`, 'gi');
   let match;
-  let lastEle = 0;
-
-  while ((match = trkptRe.exec(cleaned)) !== null) {
+  while ((match = ptRe.exec(blockXml)) !== null) {
     const attrs = match[1];
     const body = match[2] || '';
     const latMatch = attrs.match(/\blat\s*=\s*(?:"([^"]+)"|'([^']+)')/i);
@@ -135,14 +131,63 @@ export function parseGpxXml(xmlString) {
 
     const eleMatch = body.match(/<ele\b[^>]*>([\s\S]*?)<\/ele>/i);
     const eleParsed = eleMatch ? Number(eleMatch[1].trim()) : NaN;
-    const ele = Number.isFinite(eleParsed) ? eleParsed : lastEle;
-    lastEle = ele;
+    const ele = Number.isFinite(eleParsed) ? eleParsed : null;
 
-    rawPoints.push({ lat, lon, ele });
+    pts.push({
+      lat,
+      lon,
+      ele,
+      segStart: segStartFirst && pts.length === 0
+    });
+  }
+  return pts;
+}
+
+/**
+ * Pure JS GPX XML parser (no DOMParser). Supports <trkseg>/<trkpt> and <rtept> fallback,
+ * backfills leading missing elevations, and computes Haversine distances, elevation gain,
+ * bearing, and smoothed grade over ~80 m window.
+ * @param {string} xmlString
+ */
+export function parseGpxXml(xmlString) {
+  const cleaned = String(xmlString || '').replace(/<!--[\s\S]*?-->/g, '');
+  const trkNameMatch = cleaned.match(/<trk\b[^>]*>[\s\S]*?<name\b[^>]*>([\s\S]*?)<\/name>/i);
+  const rteNameMatch = cleaned.match(/<rte\b[^>]*>[\s\S]*?<name\b[^>]*>([\s\S]*?)<\/name>/i);
+  const anyNameMatch = cleaned.match(/<name\b[^>]*>([\s\S]*?)<\/name>/i);
+  const name = unwrapXmlText(trkNameMatch?.[1] || rteNameMatch?.[1] || anyNameMatch?.[1] || '') || 'GPX Trasa';
+
+  let rawPoints = [];
+  const segRe = /<trkseg\b[^>]*>([\s\S]*?)<\/trkseg>/gi;
+  let segMatch;
+  let segIndex = 0;
+  while ((segMatch = segRe.exec(cleaned)) !== null) {
+    const segPts = extractGpxPointsFromBlock(segMatch[1], 'trkpt', segIndex > 0);
+    if (segPts.length > 0) {
+      rawPoints.push(...segPts);
+      segIndex++;
+    }
   }
 
   if (rawPoints.length < 2) {
-    throw new Error('GPX neobsahuje dostatek platných bodů (<trkpt>).');
+    rawPoints = extractGpxPointsFromBlock(cleaned, 'trkpt', false);
+  }
+  if (rawPoints.length < 2) {
+    rawPoints = extractGpxPointsFromBlock(cleaned, 'rtept', false);
+  }
+
+  if (rawPoints.length < 2) {
+    throw new Error('GPX neobsahuje dostatek platných bodů (<trkpt> / <rtept>).');
+  }
+
+  // Backfill leading missing elevations from first valid <ele> (avoids artificial cliff from 0 m)
+  const firstValidEle = rawPoints.find((p) => p.ele !== null)?.ele ?? 0;
+  let lastEle = firstValidEle;
+  for (const p of rawPoints) {
+    if (p.ele === null) {
+      p.ele = lastEle;
+    } else {
+      lastEle = p.ele;
+    }
   }
 
   const points = [];
@@ -153,7 +198,7 @@ export function parseGpxXml(xmlString) {
 
   for (let i = 0; i < rawPoints.length; i++) {
     const cur = rawPoints[i];
-    if (i > 0) {
+    if (i > 0 && !cur.segStart) {
       const prev = rawPoints[i - 1];
       cumDist += haversineDistanceM(prev.lat, prev.lon, cur.lat, cur.lon);
       if (cur.ele > prev.ele) {
@@ -164,9 +209,11 @@ export function parseGpxXml(xmlString) {
     if (cur.ele > maxEle) maxEle = cur.ele;
 
     const bearingDeg =
-      i < rawPoints.length - 1
+      i < rawPoints.length - 1 && !rawPoints[i + 1].segStart
         ? computeBearingDeg(cur.lat, cur.lon, rawPoints[i + 1].lat, rawPoints[i + 1].lon)
-        : points[i - 1].bearingDeg;
+        : i > 0
+          ? points[i - 1].bearingDeg
+          : 0;
 
     points.push({
       lat: cur.lat,

@@ -188,8 +188,10 @@ export class BleFtmsController extends EventTarget {
     this.responseTimeoutMs = responseTimeoutMs;
     this.postWriteDelayMs = postWriteDelayMs;
     this.trainerDevice = null;
+    this.lastTrainerDevice = null;
     this.ftmsControlChar = null;
     this.hrDevice = null;
+    this.lastHrDevice = null;
     this.bleQueue = [];
     this.bleBusy = false;
     this.hasControl = false;
@@ -197,6 +199,9 @@ export class BleFtmsController extends EventTarget {
     this._pendingIndication = null;
     this._postWriteTimer = null;
     this._boundControlHandler = null;
+    this._trainerManualDisconnect = false;
+    this._boundTrainerDisconnect = () => this._onTrainerDisconnected();
+    this._boundHrDisconnect = () => this._onHrDisconnected();
     this.lastSentErgWatts = null;
     this.lastSentGrade = null;
     this.wakeLock = null;
@@ -510,10 +515,78 @@ export class BleFtmsController extends EventTarget {
     this.enqueueCommand([0x08, 0x01], 'Stop');
   }
 
+  async _connectTrainerDevice(device) {
+    if (!device) return false;
+    if (this.trainerDevice && typeof this.trainerDevice.removeEventListener === 'function') {
+      this.trainerDevice.removeEventListener('gattserverdisconnected', this._boundTrainerDisconnect);
+    }
+
+    this.trainerDevice = device;
+    this.lastTrainerDevice = device;
+    this._trainerManualDisconnect = false;
+    if (typeof device.addEventListener === 'function') {
+      device.addEventListener('gattserverdisconnected', this._boundTrainerDisconnect);
+    }
+
+    this._log(`Připojuji k: ${device.name || 'Neznámý trenažér'}...`);
+    const server = await device.gatt.connect();
+
+    let connectedFTMS = false;
+    try {
+      const ftms = await server.getPrimaryService(0x1826);
+      this._log('Nalezena služba FTMS (0x1826)');
+
+      // Indoor Bike Data (0x2AD2)
+      const bikeData = await ftms.getCharacteristic(0x2AD2);
+      await bikeData.startNotifications();
+      bikeData.addEventListener('characteristicvaluechanged', (event) => {
+        const parsed = parseIndoorBikeData(event.target.value);
+        if (parsed) this._emit('bike-data', parsed);
+      });
+      this._log('Aktivovány notifikace Indoor Bike Data (0x2AD2)');
+
+      // FTMS Control Point (0x2AD9)
+      try {
+        const ctrl = await ftms.getCharacteristic(0x2AD9);
+        this.attachControlCharacteristic(ctrl);
+        await ctrl.startNotifications();
+        this._log('Aktivovány indikace Control Point (0x2AD9)');
+
+        // Init sequence: Request Control (0x00) -> Start/Resume (0x07)
+        this.sendRequestControl();
+        this.sendStartOrResume();
+      } catch (ctrlErr) {
+        this._log(`Varování: Control Point (0x2AD9) nedostupný: ${ctrlErr.message}`);
+      }
+      connectedFTMS = true;
+    } catch (ftmsErr) {
+      this._log('FTMS nenalezeno, zkouším fallback Cycling Power (0x1818)...');
+    }
+
+    if (!connectedFTMS) {
+      const cps = await server.getPrimaryService(0x1818);
+      const cpChar = await cps.getCharacteristic(0x2A63);
+      await cpChar.startNotifications();
+      cpChar.addEventListener('characteristicvaluechanged', (event) => {
+        const parsed = parseCyclingPowerData(event.target.value);
+        if (parsed) this._emit('power-data', parsed);
+      });
+      this._log('Připojeno přes Cycling Power (0x1818) – pouze čtení dat.');
+    }
+
+    this._emit('trainer-status', {
+      connected: true,
+      name: device.name || 'Trenažér BLE',
+      mode: connectedFTMS ? 'FTMS ERG' : 'Power Only'
+    });
+    this._toast(`Připojeno: ${device.name || 'Trenažér'}`);
+    return true;
+  }
+
   async connectTrainer() {
     if (typeof navigator === 'undefined' || !navigator.bluetooth) {
       this._toast('Web Bluetooth není v tomto prohlížeči podporován (použij Chrome na Androidu/PC).', 4500);
-      return;
+      return false;
     }
     try {
       this._log('Vyhledávám trenažér (FTMS 0x1826 / Power 0x1818)...');
@@ -521,75 +594,41 @@ export class BleFtmsController extends EventTarget {
         filters: [{ services: [0x1826] }, { services: [0x1818] }],
         optionalServices: [0x1826, 0x1818, 0x180D]
       });
-
-      this.trainerDevice = device;
-      device.addEventListener('gattserverdisconnected', () => this._onTrainerDisconnected());
-
-      this._log(`Připojuji k: ${device.name || 'Neznámý trenažér'}...`);
-      const server = await device.gatt.connect();
-
-      let connectedFTMS = false;
-      try {
-        const ftms = await server.getPrimaryService(0x1826);
-        this._log('Nalezena služba FTMS (0x1826)');
-
-        // Indoor Bike Data (0x2AD2)
-        const bikeData = await ftms.getCharacteristic(0x2AD2);
-        await bikeData.startNotifications();
-        bikeData.addEventListener('characteristicvaluechanged', (event) => {
-          const parsed = parseIndoorBikeData(event.target.value);
-          if (parsed) this._emit('bike-data', parsed);
-        });
-        this._log('Aktivovány notifikace Indoor Bike Data (0x2AD2)');
-
-        // FTMS Control Point (0x2AD9)
-        try {
-          const ctrl = await ftms.getCharacteristic(0x2AD9);
-          this.attachControlCharacteristic(ctrl);
-          await ctrl.startNotifications();
-          this._log('Aktivovány indikace Control Point (0x2AD9)');
-
-          // Init sequence: Request Control (0x00) -> Start/Resume (0x07)
-          this.sendRequestControl();
-          this.sendStartOrResume();
-        } catch (ctrlErr) {
-          this._log(`Varování: Control Point (0x2AD9) nedostupný: ${ctrlErr.message}`);
-        }
-        connectedFTMS = true;
-      } catch (ftmsErr) {
-        this._log('FTMS nenalezeno, zkouším fallback Cycling Power (0x1818)...');
-      }
-
-      if (!connectedFTMS) {
-        const cps = await server.getPrimaryService(0x1818);
-        const cpChar = await cps.getCharacteristic(0x2A63);
-        await cpChar.startNotifications();
-        cpChar.addEventListener('characteristicvaluechanged', (event) => {
-          const parsed = parseCyclingPowerData(event.target.value);
-          if (parsed) this._emit('power-data', parsed);
-        });
-        this._log('Připojeno přes Cycling Power (0x1818) – pouze čtení dat.');
-      }
-
-      this._emit('trainer-status', {
-        connected: true,
-        name: device.name || 'Trenažér BLE',
-        mode: connectedFTMS ? 'FTMS ERG' : 'Power Only'
-      });
-      this._toast(`Připojeno: ${device.name || 'Trenažér'}`);
+      return await this._connectTrainerDevice(device);
     } catch (err) {
       this._log(`Chyba připojení: ${err.message}`);
       this._toast('Připojení zrušeno nebo selhalo.');
+      return false;
+    }
+  }
+
+  async reconnectTrainer() {
+    const device = this.lastTrainerDevice || this.trainerDevice;
+    if (!device || !device.gatt) {
+      this._toast('Žádný předchozí trenažér k obnovení spojení.');
+      return false;
+    }
+    try {
+      this._log(`Obnovuji spojení s trenažérem ${device.name || 'Trenažér BLE'}...`);
+      return await this._connectTrainerDevice(device);
+    } catch (err) {
+      this._log(`Znovupřipojení selhalo: ${err.message}`);
+      this._toast('Znovupřipojení trenažéru selhalo. Zkus to znovu nebo přes Senzory.', 4000);
+      return false;
     }
   }
 
   disconnectTrainer() {
     if (this.trainerDevice && this.trainerDevice.gatt.connected) {
+      this._trainerManualDisconnect = true;
       this.trainerDevice.gatt.disconnect();
     }
   }
 
   _onTrainerDisconnected() {
+    const unexpected = !this._trainerManualDisconnect;
+    this._trainerManualDisconnect = false;
+    const lastName = this.lastTrainerDevice?.name || this.trainerDevice?.name || 'Trenažér BLE';
     this._log('Trenažér odpojen (gattserverdisconnected).');
     this._connectionGeneration++;
     this._clearTimersAndPending();
@@ -603,20 +642,38 @@ export class BleFtmsController extends EventTarget {
     this.hasControl = false;
     this.lastSentErgWatts = null;
     this.lastSentGrade = null;
-    this._emit('trainer-status', { connected: false, name: '', mode: '' });
+    this._emit('trainer-status', {
+      connected: false,
+      name: '',
+      mode: '',
+      unexpected,
+      canReconnect: Boolean(this.lastTrainerDevice || this.trainerDevice),
+      lastName
+    });
     this._toast('Trenažér byl odpojen!', 4000);
   }
 
   async connectHR() {
     if (typeof navigator === 'undefined' || !navigator.bluetooth) {
       this._toast('Web Bluetooth není podporován.');
-      return;
+      return false;
     }
     try {
       const device = await navigator.bluetooth.requestDevice({
         filters: [{ services: [0x180D] }]
       });
+      if (this.hrDevice && typeof this.hrDevice.removeEventListener === 'function') {
+        this.hrDevice.removeEventListener('gattserverdisconnected', this._boundHrDisconnect);
+        if (this.hrDevice !== device && this.hrDevice.gatt?.connected) {
+          this.hrDevice.gatt.disconnect();
+        }
+      }
       this.hrDevice = device;
+      this.lastHrDevice = device;
+      if (typeof device.addEventListener === 'function') {
+        device.addEventListener('gattserverdisconnected', this._boundHrDisconnect);
+      }
+
       const server = await device.gatt.connect();
       const service = await server.getPrimaryService(0x180D);
       const char = await service.getCharacteristic(0x2A37);
@@ -627,21 +684,41 @@ export class BleFtmsController extends EventTarget {
       });
       this._emit('hr-status', { connected: true, name: device.name || 'HR Senzor' });
       this._toast(`Tep připojen: ${device.name || 'HR'}`);
+      return true;
     } catch (err) {
       this._log(`HR chyba: ${err.message}`);
+      return false;
     }
   }
 
+  _onHrDisconnected() {
+    this._log('Snímač tepu odpojen (gattserverdisconnected).');
+    this.hrDevice = null;
+    this._emit('hr-status', { connected: false, name: '' });
+    this._toast('Snímač tepu byl odpojen!', 4000);
+  }
+
   async requestWakeLock() {
-    if (typeof navigator === 'undefined' || !('wakeLock' in navigator)) return;
-    try {
-      this.wakeLock = await navigator.wakeLock.request('screen');
+    if (typeof navigator === 'undefined' || !('wakeLock' in navigator)) return false;
+    if (this.wakeLock && !this.wakeLock.released) {
       this._emit('wakelock-change', { active: true });
-      this.wakeLock.addEventListener('release', () => {
-        this._emit('wakelock-change', { active: false });
+      return true;
+    }
+    try {
+      const sentinel = await navigator.wakeLock.request('screen');
+      this.wakeLock = sentinel;
+      this._emit('wakelock-change', { active: true });
+      sentinel.addEventListener('release', () => {
+        if (this.wakeLock === sentinel) {
+          this.wakeLock = null;
+          this._emit('wakelock-change', { active: false });
+        }
       });
+      return true;
     } catch (e) {
+      this.wakeLock = null;
       this._emit('wakelock-change', { active: false });
+      return false;
     }
   }
 

@@ -81,16 +81,22 @@ export function computeTSS(durationSec, np, ftp) {
  * @returns {number}
  */
 export function stepWPrimeBalance(wPrimeBalJ, powerWatts, cpWatts, wPrimeMaxJ, dtSec = 1) {
-  if (!(wPrimeMaxJ > 0) || dtSec <= 0) return Math.max(0, wPrimeBalJ);
+  const wMax = Number.isFinite(Number(wPrimeMaxJ)) ? Number(wPrimeMaxJ) : 0;
+  const rawBal = Number.isFinite(Number(wPrimeBalJ)) ? Number(wPrimeBalJ) : wMax;
+  const dt = Number.isFinite(Number(dtSec)) ? Number(dtSec) : 0;
+  if (!(wMax > 0) || dt <= 0) return Math.max(0, rawBal);
 
-  if (powerWatts > cpWatts) {
-    return Math.max(0, wPrimeBalJ - (powerWatts - cpWatts) * dtSec);
+  const p = Number.isFinite(Number(powerWatts)) ? Math.max(0, Number(powerWatts)) : 0;
+  const cp = Number.isFinite(Number(cpWatts)) ? Math.max(1, Number(cpWatts)) : 250;
+
+  if (p > cp) {
+    return Math.max(0, rawBal - (p - cp) * dt);
   }
 
-  const dcp = cpWatts - powerWatts;
+  const dcp = cp - p;
   const tau = 546 * Math.exp(-0.01 * dcp) + 316;
-  const recovered = wPrimeMaxJ - (wPrimeMaxJ - wPrimeBalJ) * Math.exp(-dtSec / tau);
-  return Math.min(wPrimeMaxJ, recovered);
+  const recovered = wMax - (wMax - rawBal) * Math.exp(-dt / tau);
+  return Math.min(wMax, recovered);
 }
 
 /**
@@ -136,29 +142,33 @@ export function computeAerobicDecoupling(samples) {
  */
 export class MetricsTracker {
   constructor({ ftp = 250, cp = 250, wPrimeKJ = 20.0, lthr = 170, smoothWindow = 3 } = {}) {
-    this.ftp = ftp;
-    this.cp = cp;
-    this.wPrimeMaxJ = Math.round(wPrimeKJ * 1000);
-    this.lthr = lthr;
-    this.smoothWindow = smoothWindow;
+    this.ftp = 250;
+    this.cp = 250;
+    this.wPrimeMaxJ = 20000;
+    this.lthr = 170;
+    this.smoothWindow = 3;
+    this.activeSec = 0;
+    this.wPrimeBalJ = this.wPrimeMaxJ;
+    this.configure({ ftp, cp, wPrimeKJ, lthr, smoothWindow });
     this.reset();
   }
 
   configure({ ftp, cp, wPrimeKJ, lthr, smoothWindow } = {}) {
     if (ftp !== undefined && Number.isFinite(Number(ftp))) {
-      this.ftp = Math.max(80, Number(ftp));
+      this.ftp = Math.max(50, Math.min(600, Math.round(Number(ftp))));
     }
     if (cp !== undefined && Number.isFinite(Number(cp))) {
-      this.cp = Math.max(80, Number(cp));
+      this.cp = Math.max(50, Math.min(600, Math.round(Number(cp))));
     }
     if (wPrimeKJ !== undefined && Number.isFinite(Number(wPrimeKJ))) {
-      const nextMaxJ = Math.round(Math.max(1, Number(wPrimeKJ)) * 1000);
+      const clampedKJ = Math.max(2, Math.min(60, Number(wPrimeKJ)));
+      const nextMaxJ = Math.round(clampedKJ * 1000);
       const wasFull = this.activeSec === 0 || Math.abs(this.wPrimeBalJ - this.wPrimeMaxJ) < 1;
       this.wPrimeMaxJ = nextMaxJ;
       this.wPrimeBalJ = wasFull ? nextMaxJ : Math.min(this.wPrimeBalJ, nextMaxJ);
     }
     if (lthr !== undefined && Number.isFinite(Number(lthr))) {
-      this.lthr = Math.max(100, Number(lthr));
+      this.lthr = Math.max(80, Math.min(220, Math.round(Number(lthr))));
     }
     if (smoothWindow !== undefined && [1, 3, 10].includes(Number(smoothWindow))) {
       this.smoothWindow = Number(smoothWindow);
@@ -178,6 +188,13 @@ export class MetricsTracker {
     this.validEfSamples = []; // { power, hr }
     this.validHrSum = 0;
     this.decouplingPct = null;
+    this._lastDecouplingCount = 0;
+    this._efRolling30s = [];
+    this._efRolling30Sum = 0;
+    this._efNpSum4 = 0;
+    this._efNpCount = 0;
+    this._efPowerSum = 0;
+    this._recentSeconds = [];
   }
 
   /**
@@ -234,6 +251,10 @@ export class MetricsTracker {
   recordSecond({ power, hr = 0 }) {
     const p = Math.max(0, Number(power) || 0);
     const h = Math.max(0, Number(hr) || 0);
+    const prevRolling30s = this.rolling30s.slice();
+    const prevRolling30Sum = this.rolling30Sum;
+    let addedNpSum4 = 0;
+    let addedNpCount = 0;
 
     this.activeSec++;
     this.powerSum += p;
@@ -245,8 +266,10 @@ export class MetricsTracker {
     }
     if (this.rolling30s.length === 30) {
       const avg30 = this.rolling30Sum / 30;
-      this.npSum4 += Math.pow(avg30, 4);
-      this.npCount++;
+      addedNpSum4 = Math.pow(avg30, 4);
+      addedNpCount = 1;
+      this.npSum4 += addedNpSum4;
+      this.npCount += 1;
     }
 
     this.wPrimeBalJ = stepWPrimeBalance(this.wPrimeBalJ, p, this.cp, this.wPrimeMaxJ, 1);
@@ -254,11 +277,123 @@ export class MetricsTracker {
       this.minWPrimeBalJ = this.wPrimeBalJ;
     }
 
+    let prevEfRolling30s = null;
+    let prevEfRolling30Sum = 0;
+    let addedEfNpSum4 = 0;
+    let addedEfNpCount = 0;
+    let hadValidEf = false;
+
     if (h > 40 && p > 0) {
+      hadValidEf = true;
+      prevEfRolling30s = this._efRolling30s.slice();
+      prevEfRolling30Sum = this._efRolling30Sum;
       this.validEfSamples.push({ power: p, hr: h });
       this.validHrSum += h;
-      if (this.validEfSamples.length >= 600) {
+      this._efPowerSum += p;
+
+      this._efRolling30s.push(p);
+      this._efRolling30Sum += p;
+      if (this._efRolling30s.length > 30) {
+        this._efRolling30Sum -= this._efRolling30s.shift();
+      }
+      if (this._efRolling30s.length === 30) {
+        const efAvg30 = this._efRolling30Sum / 30;
+        addedEfNpSum4 = Math.pow(efAvg30, 4);
+        addedEfNpCount = 1;
+        this._efNpSum4 += addedEfNpSum4;
+        this._efNpCount += 1;
+      }
+
+      if (
+        this.validEfSamples.length >= 600 &&
+        (this.decouplingPct === null || this.validEfSamples.length - this._lastDecouplingCount >= 15)
+      ) {
         this.decouplingPct = computeAerobicDecoupling(this.validEfSamples);
+        this._lastDecouplingCount = this.validEfSamples.length;
+      }
+    }
+
+    this._recentSeconds.push({
+      power: p,
+      hr: h,
+      prevRolling30s,
+      prevRolling30Sum,
+      addedNpSum4,
+      addedNpCount,
+      hadValidEf,
+      prevEfRolling30s,
+      prevEfRolling30Sum,
+      addedEfNpSum4,
+      addedEfNpCount
+    });
+    if (this._recentSeconds.length > 4) {
+      this._recentSeconds.shift();
+    }
+  }
+
+  /**
+   * Recover W'bal with P = 0 W during paused / auto-paused time.
+   * @param {number} dtSec
+   */
+  recordPauseSeconds(dtSec) {
+    if (!(dtSec > 0)) return;
+    this.wPrimeBalJ = stepWPrimeBalance(this.wPrimeBalJ, 0, this.cp, this.wPrimeMaxJ, dtSec);
+  }
+
+  /**
+   * Clear 30s rolling NP window after long pauses so disconnected efforts aren't merged.
+   */
+  resetRollingWindow() {
+    this.rolling30s = [];
+    this.rolling30Sum = 0;
+  }
+
+  /**
+   * Roll back trailing low-power coasting seconds immediately preceding Auto-Pause.
+   */
+  discardTrailingLowPowerSeconds(maxSec = 3, powerThreshold = 20) {
+    let removed = 0;
+    while (removed < maxSec && this._recentSeconds.length > 0) {
+      const last = this._recentSeconds[this._recentSeconds.length - 1];
+      if (last.power >= powerThreshold) break;
+      this._recentSeconds.pop();
+      this.activeSec = Math.max(0, this.activeSec - 1);
+      this.powerSum = Math.max(0, this.powerSum - last.power);
+      this.rolling30s = last.prevRolling30s;
+      this.rolling30Sum = last.prevRolling30Sum;
+      this.npSum4 = Math.max(0, this.npSum4 - last.addedNpSum4);
+      this.npCount = Math.max(0, this.npCount - last.addedNpCount);
+      if (last.hadValidEf && this.validEfSamples.length > 0) {
+        this.validEfSamples.pop();
+        this.validHrSum = Math.max(0, this.validHrSum - last.hr);
+        this._efPowerSum = Math.max(0, this._efPowerSum - last.power);
+        this._efRolling30s = last.prevEfRolling30s || [];
+        this._efRolling30Sum = last.prevEfRolling30Sum;
+        this._efNpSum4 = Math.max(0, this._efNpSum4 - last.addedEfNpSum4);
+        this._efNpCount = Math.max(0, this._efNpCount - last.addedEfNpCount);
+      }
+      removed++;
+    }
+    return removed;
+  }
+
+  _rebuildEfAccumulators() {
+    this._efRolling30s = [];
+    this._efRolling30Sum = 0;
+    this._efNpSum4 = 0;
+    this._efNpCount = 0;
+    this._efPowerSum = 0;
+    for (const s of this.validEfSamples) {
+      this._efPowerSum += s.power;
+      this._efRolling30s.push(s.power);
+      this._efRolling30Sum += s.power;
+      if (this._efRolling30s.length > 30) {
+        this._efRolling30Sum -= this._efRolling30s.shift();
+      }
+      if (this._efRolling30s.length === 30) {
+        const avg30 = this._efRolling30Sum / 30;
+        this._efNpSum4 += Math.pow(avg30, 4);
+        this._efNpCount++;
       }
     }
   }
@@ -284,7 +419,13 @@ export class MetricsTracker {
 
     const avgValidHr =
       this.validEfSamples.length > 0 ? this.validHrSum / this.validEfSamples.length : 0;
-    const ef = computeEfficiencyFactor(npRaw, avgValidHr);
+    const validEfNpRaw =
+      this._efNpCount > 0
+        ? Math.pow(this._efNpSum4 / this._efNpCount, 0.25)
+        : this.validEfSamples.length > 0
+          ? this._efPowerSum / this.validEfSamples.length
+          : 0;
+    const ef = computeEfficiencyFactor(validEfNpRaw, avgValidHr);
 
     return {
       avgPower,
@@ -316,22 +457,23 @@ export class MetricsTracker {
       powerSum: this.powerSum,
       validEfSamples: this.validEfSamples.map((s) => ({ ...s })),
       validHrSum: this.validHrSum,
-      decouplingPct: this.decouplingPct
+      decouplingPct: this.decouplingPct,
+      lastDecouplingCount: this._lastDecouplingCount
     };
   }
 
   restoreState(saved) {
     if (!saved || typeof saved !== 'object') return;
-    if (typeof saved.wPrimeBalJ === 'number') {
+    if (typeof saved.wPrimeBalJ === 'number' && Number.isFinite(saved.wPrimeBalJ)) {
       this.wPrimeBalJ = Math.max(0, Math.min(this.wPrimeMaxJ, saved.wPrimeBalJ));
     }
     this.minWPrimeBalJ =
-      typeof saved.minWPrimeBalJ === 'number'
+      typeof saved.minWPrimeBalJ === 'number' && Number.isFinite(saved.minWPrimeBalJ)
         ? Math.max(0, Math.min(this.wPrimeMaxJ, saved.minWPrimeBalJ))
         : this.wPrimeBalJ;
     this.rolling30s = Array.isArray(saved.rolling30s) ? [...saved.rolling30s] : [];
     this.rolling30Sum =
-      typeof saved.rolling30Sum === 'number'
+      typeof saved.rolling30Sum === 'number' && Number.isFinite(saved.rolling30Sum)
         ? saved.rolling30Sum
         : this.rolling30s.reduce((a, b) => a + b, 0);
     this.npSum4 = Number(saved.npSum4) || 0;
@@ -342,12 +484,18 @@ export class MetricsTracker {
       ? saved.validEfSamples.map((s) => ({ power: Number(s.power) || 0, hr: Number(s.hr) || 0 }))
       : [];
     this.validHrSum =
-      typeof saved.validHrSum === 'number'
+      typeof saved.validHrSum === 'number' && Number.isFinite(saved.validHrSum)
         ? saved.validHrSum
         : this.validEfSamples.reduce((a, s) => a + s.hr, 0);
+    this._rebuildEfAccumulators();
     this.decouplingPct =
       typeof saved.decouplingPct === 'number'
         ? saved.decouplingPct
         : computeAerobicDecoupling(this.validEfSamples);
+    this._lastDecouplingCount =
+      typeof saved.lastDecouplingCount === 'number'
+        ? saved.lastDecouplingCount
+        : this.validEfSamples.length;
+    this._recentSeconds = [];
   }
 }

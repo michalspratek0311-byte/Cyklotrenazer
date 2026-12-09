@@ -25,11 +25,17 @@ export function isRecoverableSession(session, nowMs = Date.now()) {
   return nowMs - session.updatedAt < MAX_RECOVERY_AGE_MS;
 }
 
+let sharedDbPromise = null;
+let dbOpQueue = Promise.resolve();
+
 function openDb() {
   if (typeof indexedDB === 'undefined') {
     return Promise.resolve(null);
   }
-  return new Promise((resolve, reject) => {
+  if (sharedDbPromise) {
+    return sharedDbPromise;
+  }
+  sharedDbPromise = new Promise((resolve, reject) => {
     const req = indexedDB.open(DB_NAME, DB_VERSION);
     req.onupgradeneeded = () => {
       const db = req.result;
@@ -37,92 +43,102 @@ function openDb() {
         db.createObjectStore(STORE_NAME, { keyPath: 'id' });
       }
     };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
+    req.onsuccess = () => {
+      const db = req.result;
+      db.onclose = () => {
+        sharedDbPromise = null;
+      };
+      db.onversionchange = () => {
+        db.close();
+        sharedDbPromise = null;
+      };
+      resolve(db);
+    };
+    req.onerror = () => {
+      sharedDbPromise = null;
+      reject(req.error);
+    };
   });
+  return sharedDbPromise;
+}
+
+function enqueueDbOp(fn) {
+  const next = dbOpQueue.then(fn, fn);
+  dbOpQueue = next.catch(() => {});
+  return next;
 }
 
 /**
- * Persist current active ride state to IndexedDB.
+ * Persist current active ride state to IndexedDB (serialized via internal queue).
  * @param {object} sessionData
  * @returns {Promise<boolean>}
  */
-export async function saveActiveSession(sessionData) {
-  try {
-    const db = await openDb();
-    if (!db) return false;
-    return await new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, 'readwrite');
-      const store = tx.objectStore(STORE_NAME);
-      const record = {
-        ...sessionData,
-        id: ACTIVE_SESSION_ID,
-        updatedAt: sessionData.updatedAt ?? Date.now()
-      };
-      store.put(record);
-      tx.oncomplete = () => {
-        db.close();
-        resolve(true);
-      };
-      tx.onerror = () => {
-        db.close();
-        reject(tx.error);
-      };
-    });
-  } catch (e) {
-    return false;
-  }
+export function saveActiveSession(sessionData) {
+  return enqueueDbOp(async () => {
+    try {
+      const db = await openDb();
+      if (!db) return false;
+      return await new Promise((resolve, reject) => {
+        const tx = db.transaction(STORE_NAME, 'readwrite');
+        const store = tx.objectStore(STORE_NAME);
+        const record = {
+          ...sessionData,
+          id: ACTIVE_SESSION_ID,
+          updatedAt: sessionData.updatedAt ?? Date.now()
+        };
+        store.put(record);
+        tx.oncomplete = () => resolve(true);
+        tx.onerror = () => reject(tx.error);
+      });
+    } catch (e) {
+      sharedDbPromise = null;
+      return false;
+    }
+  });
 }
 
 /**
  * Load stored active ride session from IndexedDB if any.
  * @returns {Promise<object|null>}
  */
-export async function loadActiveSession() {
-  try {
-    const db = await openDb();
-    if (!db) return null;
-    return await new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, 'readonly');
-      const store = tx.objectStore(STORE_NAME);
-      const req = store.get(ACTIVE_SESSION_ID);
-      req.onsuccess = () => {
-        const res = req.result || null;
-        db.close();
-        resolve(res);
-      };
-      req.onerror = () => {
-        db.close();
-        reject(req.error);
-      };
-    });
-  } catch (e) {
-    return null;
-  }
+export function loadActiveSession() {
+  return enqueueDbOp(async () => {
+    try {
+      const db = await openDb();
+      if (!db) return null;
+      return await new Promise((resolve, reject) => {
+        const tx = db.transaction(STORE_NAME, 'readonly');
+        const store = tx.objectStore(STORE_NAME);
+        const req = store.get(ACTIVE_SESSION_ID);
+        req.onsuccess = () => resolve(req.result || null);
+        req.onerror = () => reject(req.error);
+      });
+    } catch (e) {
+      sharedDbPromise = null;
+      return null;
+    }
+  });
 }
 
 /**
- * Remove stored active ride session from IndexedDB.
+ * Remove stored active ride session from IndexedDB (serialized via internal queue).
  * @returns {Promise<boolean>}
  */
-export async function clearActiveSession() {
-  try {
-    const db = await openDb();
-    if (!db) return false;
-    return await new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, 'readwrite');
-      const store = tx.objectStore(STORE_NAME);
-      store.delete(ACTIVE_SESSION_ID);
-      tx.oncomplete = () => {
-        db.close();
-        resolve(true);
-      };
-      tx.onerror = () => {
-        db.close();
-        reject(tx.error);
-      };
-    });
-  } catch (e) {
-    return false;
-  }
+export function clearActiveSession() {
+  return enqueueDbOp(async () => {
+    try {
+      const db = await openDb();
+      if (!db) return false;
+      return await new Promise((resolve, reject) => {
+        const tx = db.transaction(STORE_NAME, 'readwrite');
+        const store = tx.objectStore(STORE_NAME);
+        store.delete(ACTIVE_SESSION_ID);
+        tx.oncomplete = () => resolve(true);
+        tx.onerror = () => reject(tx.error);
+      });
+    } catch (e) {
+      sharedDbPromise = null;
+      return false;
+    }
+  });
 }

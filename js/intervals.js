@@ -150,6 +150,15 @@ export function parseIntervalsWorkoutDoc(doc, defaultFtp = 250) {
 
 function decodeXmlEntities(str) {
   return String(str)
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
+    .replace(/&#(\d+);/g, (_, dec) => {
+      const cp = Number(dec);
+      return Number.isInteger(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
+    })
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => {
+      const cp = parseInt(hex, 16);
+      return Number.isInteger(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
+    })
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
     .replace(/&quot;/g, '"')
@@ -162,9 +171,15 @@ function parseAttributes(attrString) {
   const attrRe = /([A-Za-z_][A-Za-z0-9_:-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
   let m;
   while ((m = attrRe.exec(attrString)) !== null) {
-    attrs[m[1]] = decodeXmlEntities(m[2] !== undefined ? m[2] : m[3]);
+    attrs[m[1].toLowerCase()] = decodeXmlEntities(m[2] !== undefined ? m[2] : m[3]);
   }
   return attrs;
+}
+
+function parseFiniteAttr(val, fallback) {
+  if (val === undefined || val === null || val === '') return fallback;
+  const num = Number(val);
+  return Number.isFinite(num) ? num : fallback;
 }
 
 /**
@@ -172,12 +187,13 @@ function parseAttributes(attrString) {
  * @param {string} xmlText
  * @param {number} ftp
  * @param {string} fallbackName
- * @returns {{ name: string, steps: Array<{ duration: number, startWatts: number, endWatts: number, isRamp: boolean, text: string, cadence: string|null }> }}
+ * @returns {{ name: string, steps: Array<{ duration: number, startWatts: number, endWatts: number, isRamp: boolean, text: string, cadence: string|null, freeride?: boolean }> }}
  */
 export function parseZwoXml(xmlText, ftp = 250, fallbackName = 'ZWO Workout') {
+  const safeFtp = Number(ftp) > 0 ? Number(ftp) : 250;
   const cleaned = String(xmlText || '').replace(/<!--[\s\S]*?-->/g, '');
   const nameMatch = cleaned.match(/<name\b[^>]*>([\s\S]*?)<\/name>/i);
-  const parsedName = nameMatch ? decodeXmlEntities(nameMatch[1].trim()) : '';
+  const parsedName = nameMatch ? decodeXmlEntities(nameMatch[1]).trim() : '';
   const name = parsedName || fallbackName;
 
   const workoutMatch = cleaned.match(/<workout\b[^>]*>([\s\S]*?)<\/workout>/i);
@@ -188,50 +204,68 @@ export function parseZwoXml(xmlText, ftp = 250, fallbackName = 'ZWO Workout') {
   const body = workoutMatch[1];
   const steps = [];
 
-  // Match direct workout step elements (self-closing or with inner content such as <textevent>)
-  const elemRe = /<(Warmup|Cooldown|Ramp|SteadyState|FreeRide|IntervalsT)\b([^>]*?)(?:\/>|>([\s\S]*?)<\/\1>)/g;
+  // Match direct workout step elements case-insensitively (self-closing or with inner content such as <textevent>)
+  const elemRe = /<(Warmup|Cooldown|Ramp|SteadyState|FreeRide|IntervalsT)\b([^>]*?)(?:\/>|>([\s\S]*?)<\/\1>)/gi;
   let match;
   while ((match = elemRe.exec(body)) !== null) {
-    const tag = match[1];
+    const rawTag = match[1];
+    const tagLower = rawTag.toLowerCase();
     const attrs = parseAttributes(match[2]);
     const inner = match[3] || '';
 
-    const dur = Number(attrs.Duration) || 60;
-    let text = tag;
+    const durRaw = parseFiniteAttr(attrs.duration, 60);
+    const dur = durRaw > 0 ? Math.round(durRaw) : 60;
+    let text = rawTag;
     const textEventMatch = inner.match(/<textevent\b([^>]*?)(?:\/>|>[\s\S]*?<\/textevent>)/i);
     if (textEventMatch) {
       const teAttrs = parseAttributes(textEventMatch[1]);
       if (teAttrs.message) text = teAttrs.message;
     }
 
-    if (tag === 'Warmup' || tag === 'Cooldown' || tag === 'Ramp') {
-      const pLo = Number(attrs.PowerLow) || 0.5;
-      const pHi = Number(attrs.PowerHigh) || 0.75;
+    if (tagLower === 'warmup' || tagLower === 'cooldown' || tagLower === 'ramp') {
+      const pLo = Math.max(0, parseFiniteAttr(attrs.powerlow, 0.5));
+      const pHi = Math.max(0, parseFiniteAttr(attrs.powerhigh, 0.75));
       steps.push({
         duration: dur,
-        startWatts: Math.round(pLo * ftp),
-        endWatts: Math.round(pHi * ftp),
+        startWatts: Math.round(pLo * safeFtp),
+        endWatts: Math.round(pHi * safeFtp),
         isRamp: true,
         text,
-        cadence: attrs.Cadence || null
+        cadence: attrs.cadence || null
       });
-    } else if (tag === 'SteadyState' || tag === 'FreeRide') {
-      const p = Number(attrs.Power) || 0.65;
-      const w = Math.round(p * ftp);
+    } else if (tagLower === 'steadystate') {
+      const p = Math.max(0, parseFiniteAttr(attrs.power, 0.65));
+      const w = Math.round(p * safeFtp);
       steps.push({
         duration: dur,
         startWatts: w,
         endWatts: w,
         isRamp: false,
         text,
-        cadence: attrs.Cadence || null
+        cadence: attrs.cadence || null
       });
-    } else if (tag === 'IntervalsT') {
-      const reps = Number(attrs.Repeat) || 1;
-      const onDur = Number(attrs.OnDuration) || 30;
-      const offDur = Number(attrs.OffDuration) || 30;
-      const onW = Math.round((Number(attrs.OnPower) || 1.1) * ftp);
-      const offW = Math.round((Number(attrs.OffPower) || 0.55) * ftp);
+    } else if (tagLower === 'freeride') {
+      const hasExplicitPower = attrs.power !== undefined && attrs.power !== '';
+      const p = hasExplicitPower ? Math.max(0, parseFiniteAttr(attrs.power, 0.65)) : 0.65;
+      const w = Math.round(p * safeFtp);
+      const stepObj = {
+        duration: dur,
+        startWatts: w,
+        endWatts: w,
+        isRamp: false,
+        text,
+        cadence: attrs.cadence || null
+      };
+      if (!hasExplicitPower) {
+        stepObj.freeride = true;
+      }
+      steps.push(stepObj);
+    } else if (tagLower === 'intervalst') {
+      const reps = Math.max(1, Math.round(parseFiniteAttr(attrs.repeat, 1)));
+      const onDur = Math.max(1, Math.round(parseFiniteAttr(attrs.onduration, 30)));
+      const offDur = Math.max(1, Math.round(parseFiniteAttr(attrs.offduration, 30)));
+      const onW = Math.round(Math.max(0, parseFiniteAttr(attrs.onpower, 1.1)) * safeFtp);
+      const offW = Math.round(Math.max(0, parseFiniteAttr(attrs.offpower, 0.55)) * safeFtp);
       for (let i = 0; i < reps; i++) {
         steps.push({
           duration: onDur,
@@ -239,7 +273,7 @@ export function parseZwoXml(xmlText, ftp = 250, fallbackName = 'ZWO Workout') {
           endWatts: onW,
           isRamp: false,
           text: `Interval ${i + 1}/${reps}`,
-          cadence: attrs.Cadence || null
+          cadence: attrs.cadence || null
         });
         steps.push({
           duration: offDur,
@@ -247,7 +281,7 @@ export function parseZwoXml(xmlText, ftp = 250, fallbackName = 'ZWO Workout') {
           endWatts: offW,
           isRamp: false,
           text: `Odpočinek ${i + 1}/${reps}`,
-          cadence: attrs.CadenceResting || null
+          cadence: attrs.cadenceresting || null
         });
       }
     }
@@ -489,10 +523,39 @@ export function saveSettings({
   return normalized;
 }
 
+const INTERVALS_TIMEOUT_MS = 15_000;
+
+function buildBasicAuthHeader(apiKey) {
+  const key = String(apiKey ?? '').trim();
+  if (!key) {
+    throw new Error('Chybí API klíč pro Intervals.icu.');
+  }
+  if (!/^[\x20-\x7E]+$/.test(key)) {
+    throw new Error('API klíč obsahuje neplatné znaky (povoleno pouze standardní ASCII).');
+  }
+  return 'Basic ' + btoa('API_KEY:' + key);
+}
+
+async function fetchWithTimeout(url, options = {}, timeoutMs = INTERVALS_TIMEOUT_MS) {
+  const controller = new AbortController();
+  const timerId = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } catch (err) {
+    if (err?.name === 'AbortError') {
+      throw new Error(`Časový limit spojení s Intervals.icu (${Math.round(timeoutMs / 1000)} s) vypršel.`);
+    }
+    throw err;
+  } finally {
+    clearTimeout(timerId);
+  }
+}
+
 export async function fetchAthleteProfile(athleteId = '0', apiKey) {
+  const authHeader = buildBasicAuthHeader(apiKey);
   const url = `https://intervals.icu/api/v1/athlete/${encodeURIComponent(athleteId || '0')}`;
-  const res = await fetch(url, {
-    headers: { Authorization: 'Basic ' + btoa('API_KEY:' + apiKey) }
+  const res = await fetchWithTimeout(url, {
+    headers: { Authorization: authHeader }
   });
   if (!res.ok) {
     throw new Error(`HTTP ${res.status} (${res.statusText})`);
@@ -502,6 +565,7 @@ export async function fetchAthleteProfile(athleteId = '0', apiKey) {
 }
 
 export async function fetchIntervalsWorkouts({ athleteId = '0', apiKey, range = 'today' }) {
+  const authHeader = buildBasicAuthHeader(apiKey);
   const now = new Date();
   const oldest = new Date(now);
   const newest = new Date(now);
@@ -511,8 +575,8 @@ export async function fetchIntervalsWorkouts({ athleteId = '0', apiKey, range = 
   }
 
   const url = `https://intervals.icu/api/v1/athlete/${encodeURIComponent(athleteId || '0')}/events?oldest=${formatDateYMD(oldest)}&newest=${formatDateYMD(newest)}&resolve=true`;
-  const res = await fetch(url, {
-    headers: { Authorization: 'Basic ' + btoa('API_KEY:' + apiKey) }
+  const res = await fetchWithTimeout(url, {
+    headers: { Authorization: authHeader }
   });
   if (!res.ok) {
     throw new Error(`HTTP ${res.status} (${res.statusText})`);
@@ -524,7 +588,7 @@ export async function fetchIntervalsWorkouts({ athleteId = '0', apiKey, range = 
 
 /**
  * Optional direct upload of a finished `.tcx` activity to Intervals.icu.
- * Handles auth/HTTP/CORS errors with actionable Czech guidance.
+ * Handles auth/HTTP/CORS/timeout errors with actionable Czech guidance.
  */
 export async function uploadActivityToIntervals({
   athleteId = '0',
@@ -537,6 +601,7 @@ export async function uploadActivityToIntervals({
   if (!apiKey) {
     throw new Error('Chybí API klíč pro Intervals.icu. Stáhni si raději soubor .tcx lokálně.');
   }
+  const authHeader = buildBasicAuthHeader(apiKey);
 
   const url = `https://intervals.icu/api/v1/athlete/${encodeURIComponent(athleteId || '0')}/activities`;
   const form = new FormData();
@@ -550,12 +615,15 @@ export async function uploadActivityToIntervals({
 
   let res;
   try {
-    res = await fetch(url, {
+    res = await fetchWithTimeout(url, {
       method: 'POST',
-      headers: { Authorization: 'Basic ' + btoa('API_KEY:' + apiKey) },
+      headers: { Authorization: authHeader },
       body: form
     });
   } catch (err) {
+    if (err?.message?.includes('Časový limit')) {
+      throw err;
+    }
     throw new Error(
       'Nepodařilo se spojit s Intervals.icu (síťová chyba nebo CORS). Stáhni si soubor .tcx lokálně a nahraj ho ručně.'
     );

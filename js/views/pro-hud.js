@@ -172,8 +172,16 @@ export function createProHudView(container, handlers = {}) {
     decouplingHint: container.querySelector('#proHudDecouplingHint')
   };
 
+  let active = false;
+
+  function setActive(isActive) {
+    active = Boolean(isActive);
+  }
+
   function render(s) {
-    const ftpPct = Math.round((s.displayPower / s.ftp) * 100);
+    if (!active) return;
+    const safeFtp = s.ftp > 0 ? s.ftp : 250;
+    const ftpPct = Math.round((s.displayPower / safeFtp) * 100);
     els.zoneBar.style.backgroundColor = s.zone.color;
     els.btnSmooth.textContent = `${s.smoothWindow}s průměr`;
     els.power.textContent = s.displayPower;
@@ -275,5 +283,5 @@ export function createProHudView(container, handlers = {}) {
     }
   }
 
-  return { render };
+  return { setActive, render };
 }

@@ -49,11 +49,11 @@ canvas, video, svg {
 }
 
 /* Display & Layout */
-.hidden { display: none !important; }
 .block { display: block; }
 .inline { display: inline; }
 .flex { display: flex; }
 .grid { display: grid; }
+.hidden { display: none; }
 
 .flex-1 { flex: 1 1 0%; }
 .flex-col { flex-direction: column; }
@@ -390,6 +390,7 @@ canvas, video, svg {
 .select-none { user-select: none; -webkit-user-select: none; }
 .cursor-pointer { cursor: pointer; }
 .pointer-events-none { pointer-events: none; }
+.pointer-events-auto { pointer-events: auto; }
 
 .accent-emerald-500 { accent-color: #10b981; }
 .accent-sky-500 { accent-color: #0ea5e9; }

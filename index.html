@@ -40,9 +40,9 @@
       </button>
 
       <!-- Wake Lock Indicator -->
-      <div id="wakeLockBadge" title="Zámek obrazovky (Wake Lock)" class="hidden sm:flex items-center gap-1 px-2 py-1.5 rounded-xl bg-slate-800 border border-slate-700 text-[11px] font-semibold text-slate-400">
+      <div id="wakeLockBadge" title="Zámek obrazovky (Wake Lock)" class="flex items-center gap-1 px-2 py-1.5 rounded-xl bg-slate-800 border border-slate-700 text-[11px] font-semibold text-slate-400">
         <span id="wakeLockIcon">☀️</span>
-        <span id="wakeLockText">Auto</span>
+        <span id="wakeLockText" class="hidden sm:inline">Auto</span>
       </div>
 
       <!-- Sound Toggle -->
@@ -93,6 +93,22 @@
         </button>
         <button id="btnDiscardSession" class="min-h-[56px] min-w-[56px] px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200 text-xs sm:text-sm font-bold transition">
           Zahodit
+        </button>
+      </div>
+    </section>
+
+    <!-- BLE QUICK RECONNECT BANNER -->
+    <section id="bleReconnectBanner" class="hidden rounded-2xl bg-amber-950/90 border border-amber-500/70 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 shadow-xl">
+      <div class="min-w-0">
+        <div class="text-xs font-extrabold uppercase tracking-wider text-amber-300">Trenažér odpojen</div>
+        <div id="bleReconnectText" class="text-sm font-bold text-white truncate">Spojení s trenažérem bylo přerušeno.</div>
+      </div>
+      <div class="flex items-center gap-2 shrink-0">
+        <button id="btnQuickReconnectTrainer" class="min-h-[56px] min-w-[56px] px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs sm:text-sm font-extrabold transition shadow">
+          Znovu připojit
+        </button>
+        <button id="btnDismissReconnect" class="min-h-[56px] min-w-[56px] px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200 text-xs sm:text-sm font-bold transition">
+          Zavřít
         </button>
       </div>
     </section>
