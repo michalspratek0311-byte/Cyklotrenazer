@@ -7,10 +7,10 @@
   <title>Garáž Cockpit – ERG & 2.5D Road</title>
   <link rel="manifest" href="./manifest.json" />
   <link rel="icon" type="image/svg+xml" href="./icons/icon.svg" />
-  <script src="https://cdn.tailwindcss.com"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
+  <link rel="stylesheet" href="./css/utilities.css" />
   <link rel="stylesheet" href="./css/style.css" />
 </head>
 <body class="min-h-screen flex flex-col bg-slate-950 text-slate-100 select-none">
@@ -79,7 +79,7 @@
   </header>
 
   <!-- MAIN CONTENT -->
-  <main class="flex-1 flex flex-col p-2 sm:p-3 gap-2.5 max-w-7xl w-full mx-auto">
+  <main class="flex-1 flex flex-col min-w-0 overflow-hidden p-2 sm:p-3 gap-2.5 max-w-7xl w-full mx-auto">
 
     <!-- INDEXEDDB CRASH RECOVERY BANNER -->
     <section id="recoveryBanner" class="hidden rounded-2xl bg-indigo-950/90 border border-indigo-500/60 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 shadow-xl">
@@ -221,7 +221,7 @@
     <section id="gpxSection" class="hidden"></section>
 
     <!-- LIVE WORKOUT PROFILE CHART -->
-    <section id="chartSection" class="rounded-2xl bg-slate-900 border border-slate-800 p-2.5 flex flex-col gap-1.5 shadow-lg">
+    <section id="chartSection" class="min-w-0 overflow-hidden rounded-2xl bg-slate-900 border border-slate-800 p-2.5 flex flex-col gap-1.5 shadow-lg">
       <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
         <div class="flex items-center gap-3 tabular-nums">
           <span class="text-slate-400">Čas: <strong id="hudElapsed" class="text-white">00:00</strong></span>
@@ -235,8 +235,8 @@
           <span class="text-slate-400 hidden sm:inline">Vzdál.: <strong id="hudDist" class="text-emerald-400">0.0 km</strong></span>
         </div>
       </div>
-      <div id="chartContainer" class="relative w-full h-28 sm:h-36 transition-all">
-        <canvas id="chartCanvas"></canvas>
+      <div id="chartContainer" class="relative w-full min-w-0 overflow-hidden h-28 sm:h-36 transition-all">
+        <canvas id="chartCanvas" class="absolute inset-0 w-full h-full"></canvas>
       </div>
     </section>
 

@@ -1,5 +1,6 @@
 import { MetricsTracker } from './metrics.js';
 import { computeVirtualSpeedMps, interpolateRoutePoint } from './gpx.js';
+import { buildTcxXml } from './export.js';
 
 export const ZONES = [
   { id: 1, name: 'Z1 Regenerace', maxPct: 0.55, color: '#94a3b8', bg: 'bg-slate-400', skyTop: '#0f172a', skyBot: '#1e293b' },
@@ -116,7 +117,7 @@ export function formatMMSS(sec) {
  * Pure exporter for CSV and TCX telemetry formats.
  */
 export function buildExportContent(format, snapshot) {
-  const { records = [], distanceKm = 0, elapsedSec = 0 } = snapshot;
+  const { records = [] } = snapshot || {};
   if (format === 'csv') {
     const header = 'Time,Seconds,Power_W,Target_W,Cadence_RPM,HeartRate_BPM,Speed_kmh,Distance_km\n';
     const rows = records
@@ -132,45 +133,9 @@ export function buildExportContent(format, snapshot) {
     };
   }
 
-  const startIso = records[0].time;
-  const totalDistM = (distanceKm * 1000).toFixed(1);
-  const trackpoints = records
-    .map(
-      (r) => `
-          <Trackpoint>
-            <Time>${r.time}</Time>
-            <DistanceMeters>${(r.dist * 1000).toFixed(1)}</DistanceMeters>
-            ${r.hr > 0 ? `<HeartRateBpm><Value>${r.hr}</Value></HeartRateBpm>` : ''}
-            <Cadence>${r.cadence}</Cadence>
-            <Extensions>
-              <ns3:TPX xmlns:ns3="http://www.garmin.com/xmlschemas/ActivityExtension/v2">
-                <ns3:Watts>${r.power}</ns3:Watts>
-              </ns3:TPX>
-            </Extensions>
-          </Trackpoint>`
-    )
-    .join('');
-
-  const content = `<?xml version="1.0" encoding="UTF-8"?>
-<TrainingCenterDatabase xmlns="http://www.garmin.com/xmlschemas/TrainingCenterDatabase/v2">
-  <Activities>
-    <Activity Sport="Biking">
-      <Id>${startIso}</Id>
-      <Lap StartTime="${startIso}">
-        <TotalTimeSeconds>${Math.round(elapsedSec)}</TotalTimeSeconds>
-        <DistanceMeters>${totalDistM}</DistanceMeters>
-        <Intensity>Active</Intensity>
-        <TriggerMethod>Manual</TriggerMethod>
-        <Track>${trackpoints}
-        </Track>
-      </Lap>
-    </Activity>
-  </Activities>
-</TrainingCenterDatabase>`;
-
   return {
-    content,
-    mime: 'application/xml;charset=utf-8;',
+    content: buildTcxXml(snapshot),
+    mime: 'application/vnd.garmin.tcx+xml;charset=utf-8;',
     ext: 'tcx'
   };
 }
@@ -881,7 +846,7 @@ export class WorkoutEngine extends EventTarget {
 
     // Auto-Pause & Auto-Resume evaluation
     if (this.status === 'RUNNING' && this.autoPauseEnabled) {
-      if (this.cadence === 0) {
+      if (this.cadence === 0 && this.rawPower < 20) {
         if (this._zeroCadenceSinceMs === null) {
           this._zeroCadenceSinceMs = nowMs;
         } else if (nowMs - this._zeroCadenceSinceMs >= 3000) {

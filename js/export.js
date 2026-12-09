@@ -26,18 +26,24 @@ function resolveSampleFields(s, sessionStartIso, idx) {
     s.timestampIso ||
     s.time ||
     (sessionStartIso ? new Date(Date.parse(sessionStartIso) + idx * 1000).toISOString() : new Date().toISOString());
-  const watts = Math.max(0, Math.round(Number(s.watts ?? s.power ?? 0) || 0));
-  const targetWatts = Math.max(0, Math.round(Number(s.target ?? s.targetWatts ?? 0) || 0));
-  const cadence = Math.max(0, Math.round(Number(s.cadence ?? 0) || 0));
-  const hr = Math.max(0, Math.round(Number(s.hr ?? 0) || 0));
-  const speedMps =
+  const rawWatts = Number(s.watts ?? s.power ?? 0);
+  const watts = Math.max(0, Math.round(Number.isFinite(rawWatts) ? rawWatts : 0));
+  const rawTarget = Number(s.target ?? s.targetWatts ?? 0);
+  const targetWatts = Math.max(0, Math.round(Number.isFinite(rawTarget) ? rawTarget : 0));
+  const rawCadence = Number(s.cadence ?? 0);
+  const cadence = Math.max(0, Math.min(254, Math.round(Number.isFinite(rawCadence) ? rawCadence : 0)));
+  const rawHr = Number(s.hr ?? 0);
+  const hr = Math.max(0, Math.min(255, Math.round(Number.isFinite(rawHr) ? rawHr : 0)));
+  const rawSpeed =
     typeof s.speedMps === 'number'
-      ? Math.max(0, s.speedMps)
-      : Math.max(0, (Number(s.speed ?? 0) || 0) / 3.6);
-  const distanceM =
+      ? s.speedMps
+      : (Number(s.speed ?? 0) || 0) / 3.6;
+  const speedMps = Number.isFinite(rawSpeed) ? Math.max(0, rawSpeed) : 0;
+  const rawDist =
     typeof s.distanceM === 'number'
-      ? Math.max(0, s.distanceM)
-      : Math.max(0, (Number(s.dist ?? 0) || 0) * 1000);
+      ? s.distanceM
+      : (Number(s.dist ?? 0) || 0) * 1000;
+  const distanceM = Number.isFinite(rawDist) ? Math.max(0, rawDist) : 0;
   const blockIndex = Number.isFinite(Number(s.blockIndex)) ? Number(s.blockIndex) : 0;
 
   return {
@@ -49,9 +55,9 @@ function resolveSampleFields(s, sessionStartIso, idx) {
     hr,
     speedMps,
     distanceM,
-    lat: Number.isFinite(Number(s.lat)) ? Number(s.lat) : null,
-    lon: Number.isFinite(Number(s.lon)) ? Number(s.lon) : null,
-    ele: Number.isFinite(Number(s.ele)) ? Number(s.ele) : null
+    lat: s.lat !== null && s.lat !== undefined && Number.isFinite(Number(s.lat)) ? Number(s.lat) : null,
+    lon: s.lon !== null && s.lon !== undefined && Number.isFinite(Number(s.lon)) ? Number(s.lon) : null,
+    ele: s.ele !== null && s.ele !== undefined && Number.isFinite(Number(s.ele)) ? Number(s.ele) : null
   };
 }
 
@@ -113,8 +119,9 @@ export function summarizeLaps(session) {
 
     const avgWatts = Math.round(wattsSum / count);
     const targetWatts = Math.round(targetSum / count);
-    const avgHr = hrCount > 0 ? Math.round(hrSum / hrCount) : 0;
-    const avgCadence = Math.round(cadSum / count);
+    const avgHr = hrCount > 0 ? Math.max(1, Math.min(255, Math.round(hrSum / hrCount))) : 0;
+    const boundedMaxHr = maxHr > 0 ? Math.max(1, Math.min(255, maxHr)) : 0;
+    const avgCadence = Math.max(0, Math.min(254, Math.round(cadSum / count)));
     const calories = Math.max(0, Math.round(wattsSum / 1000)); // ~1 kcal per mechanical kJ
     const step = steps[g.blockIndex];
     const intensity =
@@ -132,12 +139,32 @@ export function summarizeLaps(session) {
       targetWatts,
       calories,
       avgHr,
-      maxHr,
+      maxHr: boundedMaxHr,
       avgCadence,
       intensity,
       samples: pts
     };
   });
+}
+
+function splitSamplesIntoTracks(samples, maxGapMs = 3000) {
+  const tracks = [];
+  let current = [];
+  for (const tp of samples) {
+    if (current.length > 0) {
+      const prevMs = Date.parse(current[current.length - 1].timestampIso);
+      const curMs = Date.parse(tp.timestampIso);
+      if (Number.isFinite(prevMs) && Number.isFinite(curMs) && curMs - prevMs > maxGapMs) {
+        tracks.push(current);
+        current = [];
+      }
+    }
+    current.push(tp);
+  }
+  if (current.length > 0) {
+    tracks.push(current);
+  }
+  return tracks;
 }
 
 /**
@@ -147,7 +174,11 @@ export function summarizeLaps(session) {
  */
 export function buildTcxXml(session) {
   const laps = summarizeLaps(session);
-  const startIso = laps[0]?.startTimeIso || session?.startedAtIso || new Date().toISOString();
+  if (laps.length === 0) {
+    throw new Error('Nelze exportovat .TCX bez zaznamenaných dat (0 trackpointů).');
+  }
+
+  const startIso = laps[0].startTimeIso || session?.startedAtIso || new Date().toISOString();
   const workoutName = session?.workoutName || 'Garáž Cockpit Trénink';
 
   const lapXml = laps
@@ -159,43 +190,51 @@ export function buildTcxXml(session) {
         <MaximumHeartRateBpm><Value>${lap.maxHr}</Value></MaximumHeartRateBpm>`
           : '';
 
-      const trackpointsXml = lap.samples
-        .map((tp) => {
-          const posXml =
-            tp.lat !== null && tp.lon !== null
-              ? `
+      const tracksXml = splitSamplesIntoTracks(lap.samples)
+        .map((trackPts) => {
+          const trackpointsXml = trackPts
+            .map((tp) => {
+              const posXml =
+                tp.lat !== null && tp.lon !== null
+                  ? `
             <Position>
               <LatitudeDegrees>${tp.lat.toFixed(6)}</LatitudeDegrees>
               <LongitudeDegrees>${tp.lon.toFixed(6)}</LongitudeDegrees>
             </Position>`
-              : '';
-          const altXml =
-            tp.ele !== null
-              ? `
+                  : '';
+              const altXml =
+                tp.ele !== null
+                  ? `
             <AltitudeMeters>${tp.ele.toFixed(1)}</AltitudeMeters>`
-              : '';
-          const hrXml =
-            tp.hr > 0
-              ? `
+                  : '';
+              const hrXml =
+                tp.hr >= 1
+                  ? `
             <HeartRateBpm><Value>${tp.hr}</Value></HeartRateBpm>`
-              : '';
-          const cadXml =
-            tp.cadence >= 0
-              ? `
+                  : '';
+              const cadXml =
+                tp.cadence >= 0
+                  ? `
             <Cadence>${tp.cadence}</Cadence>`
-              : '';
+                  : '';
 
-          return `
+              return `
           <Trackpoint>
             <Time>${escapeXml(tp.timestampIso)}</Time>${posXml}${altXml}
             <DistanceMeters>${tp.distanceM.toFixed(1)}</DistanceMeters>${hrXml}${cadXml}
             <Extensions>
-              <ns3:TPX xmlns:ns3="http://www.garmin.com/xmlschemas/ActivityExtension/v2">
+              <ns3:TPX>
                 <ns3:Speed>${tp.speedMps.toFixed(2)}</ns3:Speed>
                 <ns3:Watts>${tp.watts}</ns3:Watts>
               </ns3:TPX>
             </Extensions>
           </Trackpoint>`;
+            })
+            .join('');
+
+          return `
+        <Track>${trackpointsXml}
+        </Track>`;
         })
         .join('');
 
@@ -206,11 +245,9 @@ export function buildTcxXml(session) {
         <Calories>${lap.calories}</Calories>${hrStatsXml}
         <Intensity>${lap.intensity}</Intensity>
         <Cadence>${lap.avgCadence}</Cadence>
-        <TriggerMethod>Manual</TriggerMethod>
-        <Track>${trackpointsXml}
-        </Track>
+        <TriggerMethod>Manual</TriggerMethod>${tracksXml}
         <Extensions>
-          <ns3:LX xmlns:ns3="http://www.garmin.com/xmlschemas/ActivityExtension/v2">
+          <ns3:LX>
             <ns3:AvgWatts>${lap.avgWatts}</ns3:AvgWatts>
             <ns3:MaxWatts>${lap.maxWatts}</ns3:MaxWatts>
           </ns3:LX>
@@ -222,6 +259,7 @@ export function buildTcxXml(session) {
   return `<?xml version="1.0" encoding="UTF-8"?>
 <TrainingCenterDatabase
   xmlns="http://www.garmin.com/xmlschemas/TrainingCenterDatabase/v2"
+  xmlns:ns3="http://www.garmin.com/xmlschemas/ActivityExtension/v2"
   xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
   xsi:schemaLocation="http://www.garmin.com/xmlschemas/TrainingCenterDatabase/v2 http://www.garmin.com/xmlschemas/TrainingCenterDatabasev2.xsd">
   <Activities>

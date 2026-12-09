@@ -890,6 +890,9 @@ engine.addEventListener('workout-start', (e) => {
   playBeep(880, 120);
   document.getElementById('recoveryBanner').classList.add('hidden');
   if (ble.hasControlChar) {
+    if (!ble.hasControl) {
+      ble.sendRequestControl();
+    }
     ble.sendStartOrResume();
     ble.resetLastSentErg();
     if (e.detail.controlMode === 'SLOPE') {
@@ -989,6 +992,10 @@ engine.addEventListener('simulator-change', (e) => {
 
 ble.addEventListener('log', (e) => logBle(e.detail.message));
 ble.addEventListener('toast', (e) => showToast(e.detail.message, e.detail.duration));
+ble.addEventListener('ftms-error', (e) => {
+  const { statusText, desc } = e.detail || {};
+  showToast(`Trenažér odmítl příkaz (${statusText || 'chyba'}: ${desc || 'FTMS'}). Zkontroluj, zda ho neřídí jiné zařízení.`, 4500);
+});
 ble.addEventListener('wakelock-change', (e) => updateWakeLockUI(e.detail.active));
 
 ble.addEventListener('trainer-status', (e) => {
@@ -1296,6 +1303,9 @@ window.addEventListener('resize', () => {
    BOOTSTRAP
    ========================================================================= */
 async function bootstrap() {
+  if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+    navigator.serviceWorker.register('./sw.js').catch(() => {});
+  }
   applySavedSettings();
   const savedSession = await loadActiveSession();
 

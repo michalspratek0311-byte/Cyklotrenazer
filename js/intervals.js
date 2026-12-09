@@ -12,22 +12,67 @@ export function formatDateYMD(d) {
   return `${y}-${m}-${day}`;
 }
 
+const POWER_ZONE_PCT = [0.50, 0.65, 0.82, 0.97, 1.12, 1.35, 1.60];
+const CYCLING_TYPES = new Set(['Ride', 'VirtualRide', 'MountainBikeRide', 'GravelRide']);
+
+function resolvePowerZonePct(zoneVal) {
+  const num = Number(zoneVal);
+  if (!Number.isFinite(num)) return 0.65;
+  const clamped = Math.max(1, Math.min(POWER_ZONE_PCT.length, num));
+  const lo = Math.floor(clamped);
+  const hi = Math.ceil(clamped);
+  if (lo === hi) return POWER_ZONE_PCT[lo - 1];
+  const t = clamped - lo;
+  return POWER_ZONE_PCT[lo - 1] + (POWER_ZONE_PCT[hi - 1] - POWER_ZONE_PCT[lo - 1]) * t;
+}
+
 /**
- * Pure parser for Intervals.icu workout_doc JSON (including nested reps and ramps).
+ * Pure filter for cycling structured workouts from Intervals.icu events.
+ * Accepts cycling types (Ride, VirtualRide, MountainBikeRide, GravelRide) or events without `type`.
+ * @param {object} e
+ * @returns {boolean}
+ */
+export function isCyclingWorkoutEvent(e) {
+  if (!e || e.category !== 'WORKOUT') return false;
+  if (!e.workout_doc || !Array.isArray(e.workout_doc.steps) || e.workout_doc.steps.length === 0) {
+    return false;
+  }
+  if (e.type && !CYCLING_TYPES.has(e.type)) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Pure parser for Intervals.icu workout_doc JSON (including nested reps, ramps, power_zone and freeride).
  * @param {object} doc
  * @param {number} defaultFtp
- * @returns {Array<{ duration: number, startWatts: number, endWatts: number, isRamp: boolean, text: string, cadence: any }>}
+ * @returns {Array<{ duration: number, startWatts: number, endWatts: number, isRamp: boolean, text: string, cadence: any, freeride?: boolean }>}
  */
 export function parseIntervalsWorkoutDoc(doc, defaultFtp = 250) {
   if (!doc || !Array.isArray(doc.steps)) return [];
-  const ftp = doc.ftp || defaultFtp;
+  const ftp = Number(doc.ftp) > 0 ? Number(doc.ftp) : (Number(defaultFtp) > 0 ? Number(defaultFtp) : 250);
   const flat = [];
 
   function resolvePowerVal(val, units) {
-    if (val == null) return Math.round(ftp * 0.6);
-    if (units === 'w' || units === 'W') return Math.round(val);
-    // Default %ftp (can be 0.75 or 75)
-    return val > 3 ? Math.round((val / 100) * ftp) : Math.round(val * ftp);
+    if (val == null || !Number.isFinite(Number(val))) {
+      return { watts: Math.round(ftp * 0.65), fallbackNote: null };
+    }
+    const num = Number(val);
+    const u = String(units || '%ftp').trim().toLowerCase();
+
+    if (u === 'w' || u === 'watt' || u === 'watts') {
+      return { watts: Math.max(0, Math.round(num)), fallbackNote: null };
+    }
+    if (u === 'power_zone' || u === 'zone' || u === 'z') {
+      return { watts: Math.round(resolvePowerZonePct(num) * ftp), fallbackNote: null };
+    }
+    if (u === '%ftp' || u === 'ftp') {
+      const watts = num > 3 ? Math.round((num / 100) * ftp) : Math.round(num * ftp);
+      return { watts, fallbackNote: null };
+    }
+    // Unsupported target units (%hr, %lthr, hr_zone, pace, etc.) -> safe Z2 fallback
+    return { watts: Math.round(ftp * 0.65), fallbackNote: `${units} → 65 % FTP` };
   }
 
   function walk(steps) {
@@ -39,22 +84,30 @@ export function parseIntervalsWorkoutDoc(doc, defaultFtp = 250) {
       const dur = Number(s.duration) || 60;
       const p = s.power || {};
       const units = p.units || '%ftp';
+      const isFreeride = Boolean(s.freeride) || String(units).toLowerCase() === 'freeride';
+
       let startW;
       let endW;
       let isRamp = false;
+      let fallbackNote = null;
 
-      if (p.start != null && p.end != null) {
-        const w1 = resolvePowerVal(p.start, units);
-        const w2 = resolvePowerVal(p.end, units);
+      if (isFreeride && p.value == null && p.start == null && p.end == null) {
+        startW = endW = Math.round(ftp * 0.65);
+      } else if (p.start != null && p.end != null) {
+        const r1 = resolvePowerVal(p.start, units);
+        const r2 = resolvePowerVal(p.end, units);
+        fallbackNote = r1.fallbackNote || r2.fallbackNote;
         if (s.ramp) {
-          startW = w1;
-          endW = w2;
+          startW = r1.watts;
+          endW = r2.watts;
           isRamp = true;
         } else {
-          startW = endW = Math.round((w1 + w2) / 2);
+          startW = endW = Math.round((r1.watts + r2.watts) / 2);
         }
       } else if (p.value != null) {
-        startW = endW = resolvePowerVal(p.value, units);
+        const r = resolvePowerVal(p.value, units);
+        startW = endW = r.watts;
+        fallbackNote = r.fallbackNote;
       } else {
         startW = endW = Math.round(ftp * 0.6);
       }
@@ -64,14 +117,30 @@ export function parseIntervalsWorkoutDoc(doc, defaultFtp = 250) {
         cad = s.cadence.value || (s.cadence.start ? `${s.cadence.start}-${s.cadence.end}` : null);
       }
 
-      flat.push({
+      let text;
+      if (s.text) {
+        text = fallbackNote ? `${s.text} (${fallbackNote})` : s.text;
+      } else if (isFreeride) {
+        text = 'Volná jízda (FreeRide)';
+      } else if (fallbackNote) {
+        text = `Volný odhad (${fallbackNote})`;
+      } else {
+        text = isRamp ? 'Rampa' : `${Math.round((startW / ftp) * 100)} % FTP`;
+      }
+
+      const stepObj = {
         duration: dur,
         startWatts: startW,
         endWatts: endW,
         isRamp,
-        text: s.text || (isRamp ? 'Rampa' : `${Math.round((startW / ftp) * 100)} % FTP`),
+        text,
         cadence: cad
-      });
+      };
+      if (isFreeride) {
+        stepObj.freeride = true;
+      }
+
+      flat.push(stepObj);
     }
   }
 
@@ -450,13 +519,7 @@ export async function fetchIntervalsWorkouts({ athleteId = '0', apiKey, range = 
   }
   const events = await res.json();
 
-  return events.filter(
-    (e) =>
-      e.category === 'WORKOUT' &&
-      e.workout_doc &&
-      Array.isArray(e.workout_doc.steps) &&
-      e.workout_doc.steps.length > 0
-  );
+  return events.filter(isCyclingWorkoutEvent);
 }
 
 /**

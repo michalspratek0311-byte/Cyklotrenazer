@@ -109,7 +109,9 @@ export function parseHeartRateData(input) {
  * @returns {Uint8Array}
  */
 export function encodeTargetPowerCommand(watts) {
-  const clamped = Math.max(30, Math.min(1500, Math.round(watts)));
+  const num = Number(watts);
+  const safe = Number.isFinite(num) ? num : 100;
+  const clamped = Math.max(30, Math.min(1500, Math.round(safe)));
   const lo = clamped & 0xFF;
   const hi = (clamped >> 8) & 0xFF;
   return new Uint8Array([0x05, lo, hi]);
@@ -180,13 +182,21 @@ export function parseFtmsControlResponse(input) {
  * and Screen Wake Lock management. Emits events via EventTarget without touching the DOM.
  */
 export class BleFtmsController extends EventTarget {
-  constructor() {
+  constructor({ writeTimeoutMs = 2500, responseTimeoutMs = 1500, postWriteDelayMs = 120 } = {}) {
     super();
+    this.writeTimeoutMs = writeTimeoutMs;
+    this.responseTimeoutMs = responseTimeoutMs;
+    this.postWriteDelayMs = postWriteDelayMs;
     this.trainerDevice = null;
     this.ftmsControlChar = null;
     this.hrDevice = null;
     this.bleQueue = [];
     this.bleBusy = false;
+    this.hasControl = false;
+    this._connectionGeneration = 0;
+    this._pendingIndication = null;
+    this._postWriteTimer = null;
+    this._boundControlHandler = null;
     this.lastSentErgWatts = null;
     this.lastSentGrade = null;
     this.wakeLock = null;
@@ -217,52 +227,271 @@ export class BleFtmsController extends EventTarget {
     this.lastSentGrade = null;
   }
 
-  enqueueCommand(bytes, desc = '') {
+  _clearTimersAndPending() {
+    if (this._postWriteTimer !== null) {
+      clearTimeout(this._postWriteTimer);
+      this._postWriteTimer = null;
+    }
+    if (this._pendingIndication) {
+      this._pendingIndication.cancel();
+      this._pendingIndication = null;
+    }
+  }
+
+  attachControlCharacteristic(ctrl) {
+    this._connectionGeneration++;
+    this._clearTimersAndPending();
+    if (this.ftmsControlChar && this._boundControlHandler && typeof this.ftmsControlChar.removeEventListener === 'function') {
+      this.ftmsControlChar.removeEventListener('characteristicvaluechanged', this._boundControlHandler);
+    }
+    this.ftmsControlChar = ctrl || null;
+    this.bleQueue = [];
+    this.bleBusy = false;
+    this.hasControl = false;
+    this.lastSentErgWatts = null;
+    this.lastSentGrade = null;
+    this._boundControlHandler = null;
+
+    if (ctrl && typeof ctrl.addEventListener === 'function') {
+      this._boundControlHandler = (event) => {
+        const val = event?.target?.value ?? event?.value ?? event;
+        this._handleControlIndication(val);
+      };
+      ctrl.addEventListener('characteristicvaluechanged', this._boundControlHandler);
+    }
+  }
+
+  _handleControlIndication(value) {
+    const resp = parseFtmsControlResponse(value);
+    if (!resp) return;
+    if (resp.requestOpCode !== null) {
+      const reqOp = resp.requestOpCode.toString(16).padStart(2, '0');
+      this._log(`RX FTMS [${resp.hex}] Op 0x${reqOp} -> ${resp.statusText}`);
+    } else {
+      this._log(`RX FTMS [${resp.hex}]`);
+    }
+
+    if (
+      resp.requestOpCode !== null &&
+      this._pendingIndication &&
+      this._pendingIndication.opCode === resp.requestOpCode
+    ) {
+      const pending = this._pendingIndication;
+      this._pendingIndication = null;
+      pending.resolve(resp);
+    }
+  }
+
+  _createResponseWaiter(opCode, generation) {
+    if (this._pendingIndication) {
+      this._pendingIndication.cancel();
+      this._pendingIndication = null;
+    }
+    let timerId = null;
+    let settled = false;
+    let resolveFn;
+
+    const finish = (val) => {
+      if (settled) return;
+      settled = true;
+      if (timerId !== null) {
+        clearTimeout(timerId);
+        timerId = null;
+      }
+      if (this._pendingIndication && this._pendingIndication.opCode === opCode && this._pendingIndication.generation === generation) {
+        this._pendingIndication = null;
+      }
+      resolveFn(val);
+    };
+
+    const promise = new Promise((resolve) => {
+      resolveFn = resolve;
+      timerId = setTimeout(() => finish({ timedOut: true }), this.responseTimeoutMs);
+    });
+
+    const entry = {
+      opCode,
+      generation,
+      resolve: finish,
+      cancel: () => finish({ cancelled: true })
+    };
+    this._pendingIndication = entry;
+    return { promise, cancel: entry.cancel };
+  }
+
+  async _writeWithTimeout(char, bytes) {
+    let timerId = null;
+    const writePromise =
+      typeof char.writeValueWithResponse === 'function'
+        ? char.writeValueWithResponse(bytes)
+        : char.writeValue(bytes);
+
+    const timeoutPromise = new Promise((_, reject) => {
+      timerId = setTimeout(() => {
+        reject(new Error(`Timeout zápisu FTMS (${this.writeTimeoutMs} ms)`));
+      }, this.writeTimeoutMs);
+    });
+
+    try {
+      return await Promise.race([Promise.resolve(writePromise), timeoutPromise]);
+    } finally {
+      if (timerId !== null) {
+        clearTimeout(timerId);
+      }
+    }
+  }
+
+  enqueueCommand(bytes, desc = '', meta = {}) {
     if (!this.ftmsControlChar) return;
-    this.bleQueue.push({ bytes: new Uint8Array(bytes), desc });
+    const payload = new Uint8Array(bytes);
+    if (payload.length === 0) return;
+    const opCode = payload[0];
+
+    // Coalesce pending Set Target Power (0x05) or Set Simulation Parameters (0x11)
+    if (opCode === 0x05 || opCode === 0x11) {
+      this.bleQueue = this.bleQueue.filter((item) => item.opCode !== opCode);
+    }
+
+    this.bleQueue.push({
+      bytes: payload,
+      desc,
+      opCode,
+      retryCount: meta.retryCount || 0,
+      cacheType: meta.cacheType || null,
+      cacheValue: meta.cacheValue ?? null
+    });
     this._processQueue();
   }
 
   async _processQueue() {
     if (this.bleBusy || this.bleQueue.length === 0 || !this.ftmsControlChar) return;
+    const gen = this._connectionGeneration;
+    const char = this.ftmsControlChar;
     this.bleBusy = true;
     const cmd = this.bleQueue.shift();
+    const waiter = this._createResponseWaiter(cmd.opCode, gen);
+
     try {
-      await this.ftmsControlChar.writeValue(cmd.bytes);
-      const hex = Array.from(cmd.bytes).map(b => b.toString(16).padStart(2, '0')).join(' ');
+      await this._writeWithTimeout(char, cmd.bytes);
+      if (gen !== this._connectionGeneration) {
+        waiter.cancel();
+        return;
+      }
+
+      const hex = Array.from(cmd.bytes).map((b) => b.toString(16).padStart(2, '0')).join(' ');
       this._log(`TX FTMS [${hex}] ${cmd.desc}`);
+
+      const resp = await waiter.promise;
+      if (gen !== this._connectionGeneration || resp?.cancelled) return;
+
+      if (resp?.timedOut || resp?.resultCode === 0x01) {
+        if (cmd.opCode === 0x00) {
+          this.hasControl = true;
+        } else if (cmd.opCode === 0x08 && cmd.bytes[1] === 0x01) {
+          this.hasControl = false;
+        }
+
+        if (cmd.cacheType === 'erg') {
+          this.lastSentErgWatts = cmd.cacheValue;
+          this.lastSentGrade = null;
+        } else if (cmd.cacheType === 'grade') {
+          this.lastSentGrade = cmd.cacheValue;
+          this.lastSentErgWatts = null;
+        }
+      } else if (resp?.resultCode === 0x05) {
+        // CONTROL NOT PERMITTED -> release control cache, re-request 0x00 and retry once
+        this.hasControl = false;
+        this.lastSentErgWatts = null;
+        this.lastSentGrade = null;
+
+        if (cmd.opCode !== 0x00 && cmd.retryCount < 1) {
+          this._log(`FTMS 0x05 CONTROL NOT PERMITTED (${cmd.desc}) – obnovuji 0x00 Request Control a opakuji.`);
+          this.bleQueue.unshift(
+            {
+              bytes: new Uint8Array([0x00]),
+              desc: 'Request Control (auto-obnova)',
+              opCode: 0x00,
+              retryCount: 0,
+              cacheType: null,
+              cacheValue: null
+            },
+            {
+              ...cmd,
+              retryCount: cmd.retryCount + 1
+            }
+          );
+        } else {
+          if (cmd.opCode === 0x00) {
+            this.bleQueue = this.bleQueue.filter((item) => !(item.retryCount > 0));
+          }
+          this._emit('ftms-error', {
+            opCode: cmd.opCode,
+            resultCode: resp.resultCode,
+            statusText: resp.statusText,
+            desc: cmd.desc
+          });
+        }
+      } else {
+        if (cmd.opCode === 0x00) {
+          this.hasControl = false;
+          this.bleQueue = this.bleQueue.filter((item) => !(item.retryCount > 0));
+        }
+        this._emit('ftms-error', {
+          opCode: cmd.opCode,
+          resultCode: resp?.resultCode ?? null,
+          statusText: resp?.statusText || 'FAILED',
+          desc: cmd.desc
+        });
+      }
     } catch (err) {
-      this._log(`ERR TX (${cmd.desc}): ${err.message}`);
+      waiter.cancel();
+      if (gen === this._connectionGeneration) {
+        this._log(`ERR TX (${cmd.desc}): ${err.message}`);
+      }
     } finally {
-      // Small safety delay for trainers that need breathing room between GATT writes
-      setTimeout(() => {
-        this.bleBusy = false;
-        this._processQueue();
-      }, 120);
+      if (gen === this._connectionGeneration) {
+        this._postWriteTimer = setTimeout(() => {
+          if (gen !== this._connectionGeneration) return;
+          this._postWriteTimer = null;
+          this.bleBusy = false;
+          this._processQueue();
+        }, this.postWriteDelayMs);
+      }
     }
   }
 
-  sendTargetPower(watts, { force = false } = {}) {
-    const clamped = Math.max(30, Math.min(1500, Math.round(watts)));
-    if (!force && this.lastSentErgWatts === clamped) return;
-    this.lastSentErgWatts = clamped;
-    this.lastSentGrade = null;
-
+  sendRequestControl() {
     if (!this.ftmsControlChar) return;
-    this.enqueueCommand(encodeTargetPowerCommand(clamped), `Set Target Power = ${clamped} W`);
+    this.enqueueCommand([0x00], 'Request Control');
+  }
+
+  sendTargetPower(watts, { force = false } = {}) {
+    if (!this.ftmsControlChar) return;
+    const num = Number(watts);
+    const safe = Number.isFinite(num) ? num : 100;
+    const clamped = Math.max(30, Math.min(1500, Math.round(safe)));
+    if (!force && this.lastSentErgWatts === clamped) return;
+
+    this.enqueueCommand(encodeTargetPowerCommand(clamped), `Set Target Power = ${clamped} W`, {
+      cacheType: 'erg',
+      cacheValue: clamped
+    });
   }
 
   setSimulationGrade(gradePercent, { force = false, crr = 0.004, cw = 0.51, windSpeedMps = 0 } = {}) {
-    const clamped = Math.max(-20, Math.min(20, Number(gradePercent) || 0));
+    if (!this.ftmsControlChar) return;
+    const num = Number(gradePercent);
+    const clamped = Math.max(-20, Math.min(20, Number.isFinite(num) ? num : 0));
     const rounded = Math.round(clamped * 100) / 100;
     if (!force && this.lastSentGrade === rounded) return;
-    this.lastSentGrade = rounded;
-    this.lastSentErgWatts = null;
 
-    if (!this.ftmsControlChar) return;
     this.enqueueCommand(
       encodeSimulationCommand(rounded, crr, cw, windSpeedMps),
-      `Set Simulation Grade = ${rounded.toFixed(1)}%`
+      `Set Simulation Grade = ${rounded.toFixed(1)}%`,
+      {
+        cacheType: 'grade',
+        cacheValue: rounded
+      }
     );
   }
 
@@ -316,24 +545,13 @@ export class BleFtmsController extends EventTarget {
         // FTMS Control Point (0x2AD9)
         try {
           const ctrl = await ftms.getCharacteristic(0x2AD9);
-          this.ftmsControlChar = ctrl;
+          this.attachControlCharacteristic(ctrl);
           await ctrl.startNotifications();
-          ctrl.addEventListener('characteristicvaluechanged', (event) => {
-            const resp = parseFtmsControlResponse(event.target.value);
-            if (!resp) return;
-            if (resp.requestOpCode !== null) {
-              const reqOp = resp.requestOpCode.toString(16).padStart(2, '0');
-              this._log(`RX FTMS [${resp.hex}] Op 0x${reqOp} -> ${resp.statusText}`);
-            } else {
-              this._log(`RX FTMS [${resp.hex}]`);
-            }
-          });
           this._log('Aktivovány indikace Control Point (0x2AD9)');
 
           // Init sequence: Request Control (0x00) -> Start/Resume (0x07)
-          this.enqueueCommand([0x00], 'Request Control');
-          this.enqueueCommand([0x07], 'Start or Resume');
-          this.lastSentErgWatts = null;
+          this.sendRequestControl();
+          this.sendStartOrResume();
         } catch (ctrlErr) {
           this._log(`Varování: Control Point (0x2AD9) nedostupný: ${ctrlErr.message}`);
         }
@@ -373,9 +591,16 @@ export class BleFtmsController extends EventTarget {
 
   _onTrainerDisconnected() {
     this._log('Trenažér odpojen (gattserverdisconnected).');
+    this._connectionGeneration++;
+    this._clearTimersAndPending();
+    if (this.ftmsControlChar && this._boundControlHandler && typeof this.ftmsControlChar.removeEventListener === 'function') {
+      this.ftmsControlChar.removeEventListener('characteristicvaluechanged', this._boundControlHandler);
+    }
     this.ftmsControlChar = null;
+    this._boundControlHandler = null;
     this.bleQueue = [];
     this.bleBusy = false;
+    this.hasControl = false;
     this.lastSentErgWatts = null;
     this.lastSentGrade = null;
     this._emit('trainer-status', { connected: false, name: '', mode: '' });
