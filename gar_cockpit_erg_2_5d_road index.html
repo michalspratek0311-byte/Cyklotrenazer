@@ -1,0 +1,1959 @@
+<!DOCTYPE html>
+<html lang="cs" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Garáž Cockpit – ERG & 2.5D Road</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
+  <style>
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    body {
+      font-family: 'Inter', system-ui, -apple-system, sans-serif;
+      background-color: #020617;
+      color: #f8fafc;
+      overscroll-behavior: none;
+    }
+    .tabular-nums { font-variant-numeric: tabular-nums; }
+    canvas { display: block; width: 100%; height: 100%; }
+    /* Custom thin scrollbars */
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: #0f172a; }
+    ::-webkit-scrollbar-thumb { background: #334155; border-radius: 9999px; }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col bg-slate-950 text-slate-100 select-none">
+
+  <!-- TOP NAVIGATION BAR -->
+  <header class="sticky top-0 z-30 bg-slate-900/95 backdrop-blur border-b border-slate-800 px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+    <div class="flex items-center gap-2 min-w-0">
+      <div id="zoneDot" class="w-3 h-3 rounded-full bg-slate-400 shadow-sm shrink-0"></div>
+      <div class="truncate">
+        <h1 class="text-sm sm:text-base font-extrabold tracking-tight text-white truncate">GARÁŽ COCKPIT</h1>
+        <p id="headerWorkoutName" class="text-[11px] text-slate-400 truncate">Vytrvalost Z2 (60 min)</p>
+      </div>
+    </div>
+
+    <div class="flex items-center gap-1.5 sm:gap-2 flex-wrap">
+      <!-- View Mode Toggle -->
+      <div class="flex bg-slate-800 p-0.5 rounded-xl border border-slate-700">
+        <button id="btnViewRoad" onclick="setViewMode('road')" class="px-2.5 py-1.5 text-xs font-bold rounded-lg bg-sky-600 text-white transition">Road + HUD</button>
+        <button id="btnViewPro" onclick="setViewMode('pro')" class="px-2.5 py-1.5 text-xs font-bold rounded-lg text-slate-300 hover:text-white transition">Data Pro</button>
+      </div>
+
+      <!-- Wake Lock Indicator -->
+      <div id="wakeLockBadge" title="Zámek obrazovky (Wake Lock)" class="hidden sm:flex items-center gap-1 px-2 py-1.5 rounded-xl bg-slate-800 border border-slate-700 text-[11px] font-semibold text-slate-400">
+        <span id="wakeLockIcon">☀️</span>
+        <span id="wakeLockText">Auto</span>
+      </div>
+
+      <!-- Sound Toggle -->
+      <button id="btnMute" onclick="toggleMute()" title="Zvukový odpočet" class="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-sm transition">
+        🔊
+      </button>
+
+      <!-- Simulator Quick Toggle -->
+      <button id="btnSimToggle" onclick="toggleSimulator()" class="px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-bold text-amber-400 transition">
+        Sim: VYP
+      </button>
+
+      <!-- Workouts Modal Button -->
+      <button onclick="openModal('modalWorkouts')" class="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold transition shadow">
+        Tréninky
+      </button>
+
+      <!-- Sensors & Settings Modal Button -->
+      <button onclick="openModal('modalSensors')" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-white text-xs font-bold flex items-center gap-1.5 transition">
+        <span id="bleStatusDot" class="w-2 h-2 rounded-full bg-rose-500"></span>
+        <span>Senzory</span>
+      </button>
+    </div>
+  </header>
+
+  <!-- MAIN CONTENT -->
+  <main class="flex-1 flex flex-col p-2 sm:p-3 gap-2.5 max-w-7xl w-full mx-auto">
+
+    <!-- 2.5D VISUAL ROAD CANVAS (Hidden in Pro Mode) -->
+    <section id="roadSection" class="relative w-full h-56 sm:h-72 md:h-80 rounded-2xl overflow-hidden border border-slate-800 bg-slate-900 shadow-2xl">
+      <canvas id="roadCanvas"></canvas>
+
+      <!-- Floating Top-Left Cue Banner inside Road -->
+      <div class="absolute top-2.5 left-2.5 right-2.5 flex items-start justify-between gap-2 pointer-events-none">
+        <div class="bg-slate-950/75 backdrop-blur-md border border-slate-700/70 rounded-xl px-3 py-1.5 max-w-[65%]">
+          <div class="text-[10px] uppercase tracking-wider font-bold text-slate-400">Aktuální blok</div>
+          <div id="roadStepText" class="text-xs sm:text-sm font-bold text-white truncate">Rozjetí – lehká kadence</div>
+        </div>
+        <div class="bg-slate-950/75 backdrop-blur-md border border-slate-700/70 rounded-xl px-3 py-1.5 text-right">
+          <div class="text-[10px] uppercase tracking-wider font-bold text-slate-400">Rychlost (virt.)</div>
+          <div class="text-sm sm:text-base font-black text-sky-400 tabular-nums"><span id="hudSpeed">0.0</span> <span class="text-[10px] font-semibold text-slate-400">km/h</span></div>
+        </div>
+      </div>
+
+      <!-- Countdown Overlay (3-2-1) -->
+      <div id="countdownOverlay" class="hidden absolute inset-0 flex items-center justify-center pointer-events-none">
+        <div id="countdownNumber" class="text-7xl sm:text-8xl font-black text-white drop-shadow-[0_4px_24px_rgba(56,189,248,0.9)] animate-pulse">3</div>
+      </div>
+    </section>
+
+    <!-- PRIMARY METRICS HUD GRID -->
+    <section id="hudGrid" class="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+
+      <!-- 1. LIVE POWER -->
+      <div class="relative overflow-hidden rounded-2xl bg-slate-900 border border-slate-800 p-3 flex flex-col justify-between shadow-lg">
+        <div id="powerZoneBar" class="absolute top-0 left-0 right-0 h-1.5 bg-slate-500 transition-colors"></div>
+        <div class="flex items-center justify-between mt-0.5">
+          <span class="text-[11px] font-bold uppercase tracking-wider text-slate-400">Výkon</span>
+          <button id="btnSmooth" onclick="cyclePowerSmoothing()" class="px-2 py-0.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-[10px] font-bold text-sky-400 border border-slate-700">
+            3s průměr
+          </button>
+        </div>
+        <div class="my-1 flex items-baseline gap-1.5">
+          <span id="hudPower" class="text-5xl sm:text-6xl font-black tracking-tight text-white tabular-nums leading-none">0</span>
+          <span class="text-sm font-bold text-slate-400">W</span>
+        </div>
+        <div class="flex items-center justify-between text-xs font-semibold">
+          <span id="hudFtpPct" class="text-slate-300 tabular-nums">0 % FTP</span>
+          <span id="hudZoneLabel" class="px-2 py-0.5 rounded-md bg-slate-800 text-slate-300 text-[11px] font-bold">Z1 Regenerace</span>
+        </div>
+      </div>
+
+      <!-- 2. TARGET ERG & BIAS -->
+      <div class="rounded-2xl bg-slate-900 border border-slate-800 p-3 flex flex-col justify-between shadow-lg">
+        <div class="flex items-center justify-between">
+          <span id="targetModeLabel" class="text-[11px] font-bold uppercase tracking-wider text-amber-400">Cíl ERG</span>
+          <span id="hudBiasBadge" class="text-[11px] font-bold text-slate-300 bg-slate-800 px-2 py-0.5 rounded-lg tabular-nums">100 %</span>
+        </div>
+        <div class="my-1 flex items-baseline justify-between">
+          <div class="flex items-baseline gap-1.5">
+            <span id="hudTargetPower" class="text-5xl sm:text-6xl font-black tracking-tight text-amber-400 tabular-nums leading-none">150</span>
+            <span class="text-sm font-bold text-slate-400">W</span>
+          </div>
+          <span id="hudDeviation" class="text-xs font-extrabold tabular-nums px-1.5 py-0.5 rounded bg-slate-800 text-slate-400">±0 W</span>
+        </div>
+        <!-- ERG Bias / Free Watts Quick Controls -->
+        <div id="ergBiasControls" class="grid grid-cols-4 gap-1 mt-1">
+          <button onclick="adjustBias(-5)" class="py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 active:scale-95 text-[11px] font-bold text-slate-200 border border-slate-700">-5%</button>
+          <button onclick="adjustBias(-1)" class="py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 active:scale-95 text-[11px] font-bold text-slate-200 border border-slate-700">-1%</button>
+          <button onclick="adjustBias(1)" class="py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 active:scale-95 text-[11px] font-bold text-slate-200 border border-slate-700">+1%</button>
+          <button onclick="adjustBias(5)" class="py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 active:scale-95 text-[11px] font-bold text-slate-200 border border-slate-700">+5%</button>
+        </div>
+        <div id="freeWattsControls" class="hidden grid-cols-2 gap-1.5 mt-1">
+          <button onclick="adjustFreeWatts(-10)" class="py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 active:scale-95 text-xs font-bold text-rose-400 border border-slate-700">-10 W</button>
+          <button onclick="adjustFreeWatts(10)" class="py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 active:scale-95 text-xs font-bold text-emerald-400 border border-slate-700">+10 W</button>
+        </div>
+      </div>
+
+      <!-- 3. INTERVAL TIMER & NEXT STEP -->
+      <div class="rounded-2xl bg-slate-900 border border-slate-800 p-3 flex flex-col justify-between shadow-lg">
+        <div class="flex items-center justify-between">
+          <span class="text-[11px] font-bold uppercase tracking-wider text-slate-400">Zbývá v bloku</span>
+          <span id="hudStepCounter" class="text-[11px] font-bold text-slate-400 tabular-nums">1 / 6</span>
+        </div>
+        <div class="my-1">
+          <span id="hudIntervalRem" class="text-4xl sm:text-5xl font-black tracking-tight text-white tabular-nums leading-none">05:00</span>
+        </div>
+        <div class="text-xs text-slate-400 truncate">
+          <span class="font-bold text-slate-300">Další:</span>
+          <span id="hudNextStep">Z2 180 W (20:00)</span>
+        </div>
+      </div>
+
+      <!-- 4. CADENCE & HEART RATE -->
+      <div class="rounded-2xl bg-slate-900 border border-slate-800 p-3 grid grid-cols-2 gap-2 shadow-lg">
+        <div class="flex flex-col justify-between border-r border-slate-800 pr-2">
+          <span class="text-[11px] font-bold uppercase tracking-wider text-slate-400">Kadence</span>
+          <div class="my-1 flex items-baseline gap-1">
+            <span id="hudCadence" class="text-3xl sm:text-4xl font-black text-emerald-400 tabular-nums leading-none">0</span>
+          </div>
+          <span id="hudTargetCadence" class="text-[11px] font-semibold text-slate-400">RPM</span>
+        </div>
+        <div class="flex flex-col justify-between pl-1">
+          <span class="text-[11px] font-bold uppercase tracking-wider text-slate-400">Tep</span>
+          <div class="my-1 flex items-baseline gap-1">
+            <span id="hudHR" class="text-3xl sm:text-4xl font-black text-rose-400 tabular-nums leading-none">--</span>
+          </div>
+          <span id="hudHrPct" class="text-[11px] font-semibold text-slate-400">BPM</span>
+        </div>
+      </div>
+
+    </section>
+
+    <!-- LIVE WORKOUT PROFILE CHART -->
+    <section id="chartSection" class="rounded-2xl bg-slate-900 border border-slate-800 p-2.5 flex flex-col gap-1.5 shadow-lg">
+      <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div class="flex items-center gap-3 tabular-nums">
+          <span class="text-slate-400">Čas: <strong id="hudElapsed" class="text-white">00:00</strong></span>
+          <span class="text-slate-400">Zbývá: <strong id="hudTotalRem" class="text-white">00:00</strong></span>
+        </div>
+        <div class="flex items-center gap-3 tabular-nums">
+          <span class="text-slate-400">Ø W: <strong id="hudAvgPower" class="text-sky-400">0</strong></span>
+          <span class="text-slate-400">NP: <strong id="hudNP" class="text-indigo-400">0</strong></span>
+          <span class="text-slate-400 hidden sm:inline">Vzdál.: <strong id="hudDist" class="text-emerald-400">0.0 km</strong></span>
+        </div>
+      </div>
+      <div id="chartContainer" class="relative w-full h-28 sm:h-36 transition-all">
+        <canvas id="chartCanvas"></canvas>
+      </div>
+    </section>
+
+    <!-- WORKOUT CONTROL BAR -->
+    <section class="rounded-2xl bg-slate-900 border border-slate-800 p-2.5 flex flex-wrap items-center justify-between gap-2 shadow-lg">
+      <div class="flex items-center gap-2 flex-1 sm:flex-none">
+        <button id="btnStartPause" onclick="toggleStartPause()" class="flex-1 sm:flex-none px-5 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-white font-extrabold text-sm tracking-wide shadow transition flex items-center justify-center gap-2">
+          <span id="startPauseIcon">▶</span>
+          <span id="startPauseText">START</span>
+        </button>
+        <button onclick="prevInterval()" title="Předchozí blok" class="p-3 rounded-xl bg-slate-800 hover:bg-slate-700 active:scale-95 border border-slate-700 text-white font-bold text-sm transition">
+          ⏮
+        </button>
+        <button onclick="nextInterval()" title="Další blok (Přeskočit)" class="p-3 rounded-xl bg-slate-800 hover:bg-slate-700 active:scale-95 border border-slate-700 text-white font-bold text-sm transition">
+          ⏭
+        </button>
+      </div>
+
+      <div class="flex items-center gap-2 flex-wrap">
+        <button id="btnErgFree" onclick="toggleErgMode()" class="px-3.5 py-2.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-300 font-bold text-xs transition">
+          Režim: ERG
+        </button>
+        <button onclick="exportData('tcx')" class="px-3 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-bold text-xs transition">
+          Export TCX
+        </button>
+        <button onclick="exportData('csv')" class="px-3 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-bold text-xs transition">
+          CSV
+        </button>
+        <button onclick="openModal('modalReset')" class="px-3 py-2.5 rounded-xl bg-rose-950/60 hover:bg-rose-900/60 border border-rose-800/60 text-rose-300 font-bold text-xs transition">
+          Reset
+        </button>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- TOAST NOTIFICATION -->
+  <div id="toast" class="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-xl bg-slate-800 border border-slate-600 text-white text-xs sm:text-sm font-semibold shadow-2xl opacity-0 pointer-events-none transition-opacity duration-300 max-w-[90vw] text-center">
+  </div>
+
+  <!-- MODAL: WORKOUTS & INTERVALS.ICU -->
+  <div id="modalWorkouts" class="hidden fixed inset-0 z-40 bg-black/75 backdrop-blur-sm flex items-center justify-center p-3">
+    <div class="bg-slate-900 border border-slate-700 rounded-2xl w-full max-w-xl max-h-[90vh] flex flex-col shadow-2xl overflow-hidden">
+      <div class="px-4 py-3 border-b border-slate-800 flex items-center justify-between">
+        <h2 class="text-base font-extrabold text-white">Tréninky & Intervals.icu</h2>
+        <button onclick="closeModal('modalWorkouts')" class="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-sm">✕</button>
+      </div>
+
+      <div class="p-4 overflow-y-auto space-y-5">
+        <!-- Intervals.icu Fetch Section -->
+        <div class="p-3.5 rounded-xl bg-slate-950 border border-slate-800 space-y-3">
+          <div class="flex items-center justify-between">
+            <h3 class="text-xs font-extrabold uppercase tracking-wider text-indigo-400">Intervals.icu API</h3>
+            <div class="flex gap-1">
+              <button id="btnRangeToday" onclick="setIntervalsRange('today')" class="px-2 py-1 rounded-lg bg-indigo-600 text-white text-[11px] font-bold">Dnes</button>
+              <button id="btnRangeWeek" onclick="setIntervalsRange('week')" class="px-2 py-1 rounded-lg bg-slate-800 text-slate-300 text-[11px] font-bold">±3 dny</button>
+            </div>
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <div>
+              <label class="block text-[11px] text-slate-400 mb-1">Athlete ID (0 = vlastní)</label>
+              <input id="inpAthleteId" type="text" value="0" class="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-sm text-white focus:outline-none focus:border-indigo-500" />
+            </div>
+            <div>
+              <label class="block text-[11px] text-slate-400 mb-1">API Key (z Intervals.icu nastavení)</label>
+              <input id="inpApiKey" type="password" placeholder="Zadej API klíč..." class="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-sm text-white focus:outline-none focus:border-indigo-500" />
+            </div>
+          </div>
+          <button onclick="fetchIntervalsWorkouts()" class="w-full py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-extrabold transition">
+            Načíst naplánované tréninky z Intervals.icu
+          </button>
+          <div id="intervalsList" class="space-y-1.5 text-xs text-slate-400">
+            Zadej API klíč a klikni na načíst. Data se ukládají pouze lokálně v prohlížeči.
+          </div>
+        </div>
+
+        <!-- Built-in Templates -->
+        <div class="space-y-2">
+          <h3 class="text-xs font-extrabold uppercase tracking-wider text-slate-400">Předpřipravené šablony (dle tvého FTP)</h3>
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            <button onclick="loadTemplate('z2')" class="p-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-left transition">
+              <div class="text-xs font-extrabold text-sky-400">Vytrvalost Z2</div>
+              <div class="text-[11px] text-slate-400 mt-0.5">60 min • 65–72 % FTP</div>
+            </button>
+            <button onclick="loadTemplate('sweetspot')" class="p-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-left transition">
+              <div class="text-xs font-extrabold text-amber-400">Sweet Spot 3×12</div>
+              <div class="text-[11px] text-slate-400 mt-0.5">58 min • 88–92 % FTP</div>
+            </button>
+            <button onclick="loadTemplate('vo2max')" class="p-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-left transition">
+              <div class="text-xs font-extrabold text-rose-400">VO2max 2×10 (30/30)</div>
+              <div class="text-[11px] text-slate-400 mt-0.5">45 min • 120 % / 55 %</div>
+            </button>
+          </div>
+        </div>
+
+        <!-- Local .ZWO Upload & Free Block -->
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <label class="p-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-dashed border-slate-600 text-center cursor-pointer transition">
+            <div class="text-xs font-bold text-white">📂 Nahrát soubor .ZWO</div>
+            <div class="text-[11px] text-slate-400 mt-0.5">Zwift Workout XML</div>
+            <input type="file" accept=".zwo,.xml" onchange="handleZwoUpload(event)" class="hidden" />
+          </label>
+          <button onclick="loadTemplate('free')" class="p-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-center transition">
+            <div class="text-xs font-bold text-emerald-400">⚡ Rychlá volná jízda</div>
+            <div class="text-[11px] text-slate-400 mt-0.5">60 min manuální ERG blok</div>
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: SENSORS, SETTINGS & BLE LOG -->
+  <div id="modalSensors" class="hidden fixed inset-0 z-40 bg-black/75 backdrop-blur-sm flex items-center justify-center p-3">
+    <div class="bg-slate-900 border border-slate-700 rounded-2xl w-full max-w-xl max-h-[90vh] flex flex-col shadow-2xl overflow-hidden">
+      <div class="px-4 py-3 border-b border-slate-800 flex items-center justify-between">
+        <h2 class="text-base font-extrabold text-white">Senzory (Web Bluetooth) & Nastavení</h2>
+        <button onclick="closeModal('modalSensors')" class="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-sm">✕</button>
+      </div>
+
+      <div class="p-4 overflow-y-auto space-y-4">
+        <!-- BLE Connections -->
+        <div class="space-y-2.5">
+          <div class="p-3 rounded-xl bg-slate-950 border border-slate-800 flex items-center justify-between gap-2">
+            <div>
+              <div class="text-xs font-extrabold text-white">Chytrý trenažér (FTMS / Power)</div>
+              <div id="trainerStatusText" class="text-[11px] text-slate-400">Nepřipojeno</div>
+            </div>
+            <div class="flex gap-1.5">
+              <button id="btnConnectTrainer" onclick="connectTrainer()" class="px-3 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold transition">
+                Připojit BLE
+              </button>
+              <button id="btnDisconnectTrainer" onclick="disconnectTrainer()" class="hidden px-2.5 py-2 rounded-xl bg-rose-900/60 hover:bg-rose-800 text-rose-200 text-xs font-bold transition">
+                Odpojit
+              </button>
+            </div>
+          </div>
+
+          <div class="p-3 rounded-xl bg-slate-950 border border-slate-800 flex items-center justify-between gap-2">
+            <div>
+              <div class="text-xs font-extrabold text-white">Snímač tepu (BLE Heart Rate)</div>
+              <div id="hrStatusText" class="text-[11px] text-slate-400">Nepřipojeno (hrudní pás / Garmin Broadcast)</div>
+            </div>
+            <button id="btnConnectHR" onclick="connectHR()" class="px-3 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold transition">
+              Připojit tep
+            </button>
+          </div>
+        </div>
+
+        <!-- Athlete Settings -->
+        <div class="p-3.5 rounded-xl bg-slate-950 border border-slate-800 space-y-3">
+          <h3 class="text-xs font-extrabold uppercase tracking-wider text-slate-400">Profil jezdce (uloženo lokálně)</h3>
+          <div class="grid grid-cols-2 gap-3">
+            <div>
+              <label class="block text-[11px] text-slate-400 mb-1">FTP (W)</label>
+              <input id="inpFtp" type="number" min="80" max="600" value="250" onchange="saveSettings()" class="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-sm font-bold text-white" />
+            </div>
+            <div>
+              <label class="block text-[11px] text-slate-400 mb-1">Max tep (BPM)</label>
+              <input id="inpMaxHr" type="number" min="120" max="225" value="185" onchange="saveSettings()" class="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-sm font-bold text-white" />
+            </div>
+          </div>
+        </div>
+
+        <!-- BLE Diagnostic Log -->
+        <details class="rounded-xl bg-slate-950 border border-slate-800 overflow-hidden">
+          <summary class="px-3.5 py-2.5 text-xs font-bold text-slate-300 cursor-pointer hover:bg-slate-900 flex items-center justify-between">
+            <span>🔧 BLE Diagnostický log (FTMS pakety & odpovědi)</span>
+            <span class="text-[10px] text-slate-500">Rozbalit</span>
+          </summary>
+          <div class="p-3 border-t border-slate-800 space-y-2">
+            <div class="flex justify-end">
+              <button onclick="clearBleLog()" class="text-[11px] text-slate-400 hover:text-white underline">Vymazat log</button>
+            </div>
+            <pre id="bleLogBox" class="h-36 overflow-y-auto text-[10px] font-mono text-emerald-400 bg-black/60 p-2 rounded-lg whitespace-pre-wrap break-all">Připraveno k připojení BLE...</pre>
+          </div>
+        </details>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: RESET CONFIRMATION (No native confirm()) -->
+  <div id="modalReset" class="hidden fixed inset-0 z-40 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bg-slate-900 border border-slate-700 rounded-2xl w-full max-w-sm p-5 space-y-4 shadow-2xl">
+      <h3 class="text-base font-extrabold text-white">Resetovat aktuální trénink?</h3>
+      <p class="text-xs text-slate-400">Vynuluje se časovač i zaznamenaná data. Pokud si chceš jízdu zálohovat, použij předtím Export TCX/CSV.</p>
+      <div class="flex justify-end gap-2">
+        <button onclick="closeModal('modalReset')" class="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-200">Zrušit</button>
+        <button onclick="confirmResetWorkout()" class="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-xs font-bold text-white">Ano, resetovat</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    /* =========================================================================
+       1. STATE & CONFIGURATION
+       ========================================================================= */
+    const ZONES = [
+      { id: 1, name: 'Z1 Regenerace', maxPct: 0.55, color: '#94a3b8', bg: 'bg-slate-400', skyTop: '#0f172a', skyBot: '#1e293b' },
+      { id: 2, name: 'Z2 Vytrvalost', maxPct: 0.75, color: '#38bdf8', bg: 'bg-sky-400', skyTop: '#0c2d48', skyBot: '#1e3a5f' },
+      { id: 3, name: 'Z3 Tempo',      maxPct: 0.90, color: '#34d399', bg: 'bg-emerald-400', skyTop: '#064e3b', skyBot: '#115e59' },
+      { id: 4, name: 'Z4 Práh (FTP)', maxPct: 1.05, color: '#fbbf24', bg: 'bg-amber-400', skyTop: '#451a03', skyBot: '#78350f' },
+      { id: 5, name: 'Z5 VO2max',     maxPct: 1.20, color: '#f87171', bg: 'bg-rose-500', skyTop: '#450a0a', skyBot: '#7f1d1d' },
+      { id: 6, name: 'Z6 Anaerobní',  maxPct: 9.99, color: '#c084fc', bg: 'bg-purple-500', skyTop: '#2e1065', skyBot: '#581c87' }
+    ];
+
+    const state = {
+      viewMode: 'road', // 'road' | 'pro'
+      ftp: 250,
+      maxHr: 185,
+      athleteId: '0',
+      apiKey: '',
+      intervalsRange: 'today',
+
+      // Workout state
+      workoutName: 'Vytrvalost Z2 (60 min)',
+      steps: [], // { duration, startWatts, endWatts, isRamp, text, cadence }
+      totalDuration: 0,
+      isRunning: false,
+      elapsedSec: 0,
+      currentStepIdx: 0,
+      stepElapsedSec: 0,
+      ergMode: true, // true = ERG workout, false = Free manual watts
+      ergBiasPct: 100,
+      freeTargetWatts: 180,
+      lastSentErgWatts: null,
+
+      // Live sensor values
+      rawPower: 0,
+      powerHistorySmooth: [],
+      smoothWindow: 3, // 1, 3, or 5
+      displayPower: 0,
+      cadence: 0,
+      hr: 0,
+      speedKmh: 0,
+      distanceKm: 0,
+
+      // Recorded telemetry (1 Hz)
+      records: [], // { time, power, target, cadence, hr, speed, dist }
+      rolling30s: [],
+      npSum4: 0,
+      npCount: 0,
+      powerSum: 0,
+
+      // Simulator & Audio & WakeLock
+      simEnabled: false,
+      simPower: 0,
+      simHr: 105,
+      muted: false,
+      wakeLock: null,
+
+      // BLE
+      trainerDevice: null,
+      ftmsControlChar: null,
+      ftmsHasControl: false,
+      hrDevice: null,
+      bleQueue: [],
+      bleBusy: false
+    };
+
+    /* =========================================================================
+       2. INITIALIZATION & STORAGE
+       ========================================================================= */
+    function loadSettings() {
+      try {
+        const saved = JSON.parse(localStorage.getItem('garaz_cockpit_cfg') || '{}');
+        if (saved.ftp) state.ftp = Number(saved.ftp);
+        if (saved.maxHr) state.maxHr = Number(saved.maxHr);
+        if (saved.athleteId !== undefined) state.athleteId = saved.athleteId;
+        if (saved.apiKey) state.apiKey = saved.apiKey;
+      } catch (e) {}
+
+      document.getElementById('inpFtp').value = state.ftp;
+      document.getElementById('inpMaxHr').value = state.maxHr;
+      document.getElementById('inpAthleteId').value = state.athleteId;
+      document.getElementById('inpApiKey').value = state.apiKey;
+    }
+
+    function saveSettings() {
+      state.ftp = Math.max(80, Math.min(600, Number(document.getElementById('inpFtp').value) || 250));
+      state.maxHr = Math.max(120, Math.min(225, Number(document.getElementById('inpMaxHr').value) || 185));
+      state.athleteId = (document.getElementById('inpAthleteId').value || '0').trim();
+      state.apiKey = (document.getElementById('inpApiKey').value || '').trim();
+
+      localStorage.setItem('garaz_cockpit_cfg', JSON.stringify({
+        ftp: state.ftp,
+        maxHr: state.maxHr,
+        athleteId: state.athleteId,
+        apiKey: state.apiKey
+      }));
+      updateHUD();
+      drawChart();
+    }
+
+    function showToast(msg, duration = 3000) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.classList.remove('opacity-0');
+      clearTimeout(el._timer);
+      el._timer = setTimeout(() => el.classList.add('opacity-0'), duration);
+    }
+
+    function openModal(id) { document.getElementById(id).classList.remove('hidden'); }
+    function closeModal(id) { document.getElementById(id).classList.add('hidden'); }
+
+    function setViewMode(mode) {
+      state.viewMode = mode;
+      const roadSec = document.getElementById('roadSection');
+      const chartCont = document.getElementById('chartContainer');
+      const btnRoad = document.getElementById('btnViewRoad');
+      const btnPro = document.getElementById('btnViewPro');
+
+      if (mode === 'road') {
+        roadSec.classList.remove('hidden');
+        chartCont.classList.remove('h-48', 'sm:h-64');
+        chartCont.classList.add('h-28', 'sm:h-36');
+        btnRoad.classList.add('bg-sky-600', 'text-white');
+        btnRoad.classList.remove('text-slate-300');
+        btnPro.classList.remove('bg-sky-600', 'text-white');
+        btnPro.classList.add('text-slate-300');
+      } else {
+        roadSec.classList.add('hidden');
+        chartCont.classList.remove('h-28', 'sm:h-36');
+        chartCont.classList.add('h-48', 'sm:h-64');
+        btnPro.classList.add('bg-sky-600', 'text-white');
+        btnPro.classList.remove('text-slate-300');
+        btnRoad.classList.remove('bg-sky-600', 'text-white');
+        btnRoad.classList.add('text-slate-300');
+      }
+      setTimeout(() => { resizeCanvases(); drawChart(); }, 50);
+    }
+
+    /* =========================================================================
+       3. WEB AUDIO API (COUNTDOWN BEEPS) & SCREEN WAKE LOCK
+       ========================================================================= */
+    let audioCtx = null;
+    function ensureAudio() {
+      if (!audioCtx) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (AC) audioCtx = new AC();
+      }
+      if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
+    }
+
+    function playBeep(freq = 660, durationMs = 120) {
+      if (state.muted) return;
+      try {
+        ensureAudio();
+        if (!audioCtx) return;
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.type = 'sine';
+        osc.frequency.value = freq;
+        gain.gain.setValueAtTime(0.18, audioCtx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + durationMs / 1000);
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        osc.start();
+        osc.stop(audioCtx.currentTime + durationMs / 1000);
+      } catch (e) {}
+    }
+
+    function toggleMute() {
+      state.muted = !state.muted;
+      document.getElementById('btnMute').textContent = state.muted ? '🔇' : '🔊';
+      showToast(state.muted ? 'Zvuky ztlumeny' : 'Zvuky zapnuty');
+    }
+
+    async function requestWakeLock() {
+      if (!('wakeLock' in navigator)) return;
+      try {
+        state.wakeLock = await navigator.wakeLock.request('screen');
+        updateWakeLockUI(true);
+        state.wakeLock.addEventListener('release', () => updateWakeLockUI(false));
+      } catch (e) {
+        updateWakeLockUI(false);
+      }
+    }
+
+    function releaseWakeLock() {
+      if (state.wakeLock) {
+        state.wakeLock.release().catch(() => {});
+        state.wakeLock = null;
+      }
+      updateWakeLockUI(false);
+    }
+
+    function updateWakeLockUI(active) {
+      const badge = document.getElementById('wakeLockBadge');
+      const text = document.getElementById('wakeLockText');
+      if (active) {
+        badge.classList.remove('text-slate-400');
+        badge.classList.add('text-amber-400', 'border-amber-500/40');
+        text.textContent = 'Zámek ZAP';
+      } else {
+        badge.classList.add('text-slate-400');
+        badge.classList.remove('text-amber-400', 'border-amber-500/40');
+        text.textContent = 'Auto';
+      }
+    }
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible' && state.isRunning) {
+        requestWakeLock();
+      }
+    });
+
+    /* =========================================================================
+       4. WEB BLUETOOTH (FTMS 0x1826 + CYCLING POWER 0x1818 + HR 0x180D)
+       ========================================================================= */
+    function logBle(msg) {
+      const box = document.getElementById('bleLogBox');
+      const t = new Date().toLocaleTimeString('cs-CZ', { hour12: false });
+      box.textContent += `\n[${t}] ${msg}`;
+      box.scrollTop = box.scrollHeight;
+    }
+
+    function clearBleLog() {
+      document.getElementById('bleLogBox').textContent = 'Log vymazán.';
+    }
+
+    function enqueueBleCommand(bytes, desc = '') {
+      if (!state.ftmsControlChar) return;
+      state.bleQueue.push({ bytes: new Uint8Array(bytes), desc });
+      processBleQueue();
+    }
+
+    async function processBleQueue() {
+      if (state.bleBusy || state.bleQueue.length === 0 || !state.ftmsControlChar) return;
+      state.bleBusy = true;
+      const cmd = state.bleQueue.shift();
+      try {
+        await state.ftmsControlChar.writeValue(cmd.bytes);
+        const hex = Array.from(cmd.bytes).map(b => b.toString(16).padStart(2, '0')).join(' ');
+        logBle(`TX FTMS [${hex}] ${cmd.desc}`);
+      } catch (err) {
+        logBle(`ERR TX (${cmd.desc}): ${err.message}`);
+      } finally {
+        // Small safety delay for trainers that need breathing room between GATT writes
+        setTimeout(() => {
+          state.bleBusy = false;
+          processBleQueue();
+        }, 120);
+      }
+    }
+
+    function sendTargetPowerERG(watts) {
+      const clamped = Math.max(30, Math.min(1500, Math.round(watts)));
+      if (state.lastSentErgWatts === clamped) return;
+      state.lastSentErgWatts = clamped;
+
+      if (!state.ftmsControlChar) return;
+      // 0x05 = Set Target Power, SINT16 little-endian
+      const lo = clamped & 0xFF;
+      const hi = (clamped >> 8) & 0xFF;
+      enqueueBleCommand([0x05, lo, hi], `Set Target Power = ${clamped} W`);
+    }
+
+    async function connectTrainer() {
+      if (!navigator.bluetooth) {
+        showToast('Web Bluetooth není v tomto prohlížeči podporován (použij Chrome na Androidu/PC).', 4500);
+        return;
+      }
+      try {
+        logBle('Vyhledávám trenažér (FTMS 0x1826 / Power 0x1818)...');
+        const device = await navigator.bluetooth.requestDevice({
+          filters: [{ services: [0x1826] }, { services: [0x1818] }],
+          optionalServices: [0x1826, 0x1818, 0x180D]
+        });
+
+        state.trainerDevice = device;
+        device.addEventListener('gattserverdisconnected', onTrainerDisconnected);
+
+        logBle(`Připojuji k: ${device.name || 'Neznámý trenažér'}...`);
+        const server = await device.gatt.connect();
+
+        let connectedFTMS = false;
+        try {
+          const ftms = await server.getPrimaryService(0x1826);
+          logBle('Nalezena služba FTMS (0x1826)');
+
+          // Indoor Bike Data (0x2AD2)
+          const bikeData = await ftms.getCharacteristic(0x2AD2);
+          await bikeData.startNotifications();
+          bikeData.addEventListener('characteristicvaluechanged', handleIndoorBikeData);
+          logBle('Aktivovány notifikace Indoor Bike Data (0x2AD2)');
+
+          // FTMS Control Point (0x2AD9)
+          try {
+            const ctrl = await ftms.getCharacteristic(0x2AD9);
+            state.ftmsControlChar = ctrl;
+            await ctrl.startNotifications();
+            ctrl.addEventListener('characteristicvaluechanged', handleFtmsControlResponse);
+            logBle('Aktivovány indikace Control Point (0x2AD9)');
+
+            // Init sequence: Request Control (0x00) -> Start/Resume (0x07)
+            enqueueBleCommand([0x00], 'Request Control');
+            enqueueBleCommand([0x07], 'Start or Resume');
+            state.lastSentErgWatts = null;
+          } catch (ctrlErr) {
+            logBle(`Varování: Control Point (0x2AD9) nedostupný: ${ctrlErr.message}`);
+          }
+          connectedFTMS = true;
+        } catch (ftmsErr) {
+          logBle('FTMS nenalezeno, zkouším fallback Cycling Power (0x1818)...');
+        }
+
+        if (!connectedFTMS) {
+          const cps = await server.getPrimaryService(0x1818);
+          const cpChar = await cps.getCharacteristic(0x2A63);
+          await cpChar.startNotifications();
+          cpChar.addEventListener('characteristicvaluechanged', handleCyclingPowerData);
+          logBle('Připojeno přes Cycling Power (0x1818) – pouze čtení dat.');
+        }
+
+        // Disable simulator if real trainer connected
+        if (state.simEnabled) toggleSimulator();
+
+        updateBleUI(true, device.name || 'Trenažér BLE', connectedFTMS ? 'FTMS ERG' : 'Power Only');
+        showToast(`Připojeno: ${device.name || 'Trenažér'}`);
+      } catch (err) {
+        logBle(`Chyba připojení: ${err.message}`);
+        showToast('Připojení zrušeno nebo selhalo.');
+      }
+    }
+
+    function disconnectTrainer() {
+      if (state.trainerDevice && state.trainerDevice.gatt.connected) {
+        state.trainerDevice.gatt.disconnect();
+      }
+    }
+
+    function onTrainerDisconnected() {
+      logBle('Trenažér odpojen (gattserverdisconnected).');
+      state.ftmsControlChar = null;
+      state.bleQueue = [];
+      state.bleBusy = false;
+      updateBleUI(false);
+      showToast('Trenažér byl odpojen!', 4000);
+    }
+
+    function updateBleUI(connected, name = '', mode = '') {
+      const dot = document.getElementById('bleStatusDot');
+      const status = document.getElementById('trainerStatusText');
+      const btnConn = document.getElementById('btnConnectTrainer');
+      const btnDisc = document.getElementById('btnDisconnectTrainer');
+
+      if (connected) {
+        dot.classList.remove('bg-rose-500');
+        dot.classList.add('bg-emerald-400');
+        status.textContent = `Připojeno: ${name} (${mode})`;
+        status.classList.add('text-emerald-400');
+        btnConn.textContent = 'Přepojit';
+        btnDisc.classList.remove('hidden');
+      } else {
+        dot.classList.add('bg-rose-500');
+        dot.classList.remove('bg-emerald-400');
+        status.textContent = 'Nepřipojeno';
+        status.classList.remove('text-emerald-400');
+        btnConn.textContent = 'Připojit BLE';
+        btnDisc.classList.add('hidden');
+      }
+    }
+
+    // Exact Bluetooth GSS v9 Indoor Bike Data (0x2AD2) parser
+    function handleIndoorBikeData(event) {
+      const dv = event.target.value;
+      if (dv.byteLength < 2) return;
+
+      const flags = dv.getUint16(0, true);
+      let offset = 2;
+
+      // Bit 0: More Data (INVERTED! 0 = Instantaneous Speed IS present)
+      if ((flags & 0x0001) === 0 && offset + 2 <= dv.byteLength) {
+        // const instSpeed = dv.getUint16(offset, true) * 0.01;
+        offset += 2;
+      }
+      // Bit 1: Average Speed present
+      if ((flags & 0x0002) !== 0 && offset + 2 <= dv.byteLength) {
+        offset += 2;
+      }
+      // Bit 2: Instantaneous Cadence present (UINT16 * 0.5 RPM)
+      if ((flags & 0x0004) !== 0 && offset + 2 <= dv.byteLength) {
+        state.cadence = Math.round(dv.getUint16(offset, true) * 0.5);
+        offset += 2;
+      }
+      // Bit 3: Average Cadence present
+      if ((flags & 0x0008) !== 0 && offset + 2 <= dv.byteLength) {
+        offset += 2;
+      }
+      // Bit 4: Total Distance present (UINT24 = 3 bytes)
+      if ((flags & 0x0010) !== 0 && offset + 3 <= dv.byteLength) {
+        offset += 3;
+      }
+      // Bit 5: Resistance Level present (SINT16)
+      if ((flags & 0x0020) !== 0 && offset + 2 <= dv.byteLength) {
+        offset += 2;
+      }
+      // Bit 6: Instantaneous Power present (SINT16 in Watts)
+      if ((flags & 0x0040) !== 0 && offset + 2 <= dv.byteLength) {
+        const pwr = dv.getInt16(offset, true);
+        onNewPowerSample(Math.max(0, pwr));
+        offset += 2;
+      }
+      // Bit 7: Average Power present (SINT16)
+      if ((flags & 0x0080) !== 0 && offset + 2 <= dv.byteLength) {
+        offset += 2;
+      }
+      // Bit 8: Expended Energy present (UINT16 + UINT16 + UINT8 = 5 bytes)
+      if ((flags & 0x0100) !== 0 && offset + 5 <= dv.byteLength) {
+        offset += 5;
+      }
+      // Bit 9: Heart Rate present (UINT8)
+      if ((flags & 0x0200) !== 0 && offset + 1 <= dv.byteLength) {
+        const hr = dv.getUint8(offset);
+        if (hr > 0 && !state.hrDevice) state.hr = hr;
+        offset += 1;
+      }
+    }
+
+    function handleCyclingPowerData(event) {
+      const dv = event.target.value;
+      if (dv.byteLength < 4) return;
+      const pwr = dv.getInt16(2, true);
+      onNewPowerSample(Math.max(0, pwr));
+    }
+
+    function handleFtmsControlResponse(event) {
+      const dv = event.target.value;
+      const bytes = Array.from(new Uint8Array(dv.buffer, dv.byteOffset, dv.byteLength));
+      const hex = bytes.map(b => b.toString(16).padStart(2, '0')).join(' ');
+      if (bytes[0] === 0x80 && bytes.length >= 3) {
+        const reqOp = bytes[1].toString(16).padStart(2, '0');
+        const resCode = bytes[2];
+        const statusMap = { 1: 'SUCCESS', 2: 'NOT SUPPORTED', 3: 'INVALID PARAM', 4: 'FAILED', 5: 'CONTROL NOT PERMITTED' };
+        logBle(`RX FTMS [${hex}] Op 0x${reqOp} -> ${statusMap[resCode] || resCode}`);
+      } else {
+        logBle(`RX FTMS [${hex}]`);
+      }
+    }
+
+    async function connectHR() {
+      if (!navigator.bluetooth) {
+        showToast('Web Bluetooth není podporován.');
+        return;
+      }
+      try {
+        const device = await navigator.bluetooth.requestDevice({
+          filters: [{ services: [0x180D] }]
+        });
+        state.hrDevice = device;
+        const server = await device.gatt.connect();
+        const service = await server.getPrimaryService(0x180D);
+        const char = await service.getCharacteristic(0x2A37);
+        await char.startNotifications();
+        char.addEventListener('characteristicvaluechanged', (e) => {
+          const dv = e.target.value;
+          const flags = dv.getUint8(0);
+          state.hr = (flags & 0x01) ? dv.getUint16(1, true) : dv.getUint8(1);
+        });
+        document.getElementById('hrStatusText').textContent = `Připojeno: ${device.name || 'HR Senzor'}`;
+        document.getElementById('hrStatusText').classList.add('text-rose-400');
+        showToast(`Tep připojen: ${device.name || 'HR'}`);
+      } catch (err) {
+        logBle(`HR chyba: ${err.message}`);
+      }
+    }
+
+    function onNewPowerSample(watts) {
+      state.rawPower = watts;
+      state.powerHistorySmooth.push(watts);
+      if (state.powerHistorySmooth.length > 5) state.powerHistorySmooth.shift();
+
+      const slice = state.powerHistorySmooth.slice(-state.smoothWindow);
+      state.displayPower = Math.round(slice.reduce((a, b) => a + b, 0) / slice.length);
+
+      // Virtual cycling speed physics approximation on flat/rolling alpine road
+      if (state.displayPower <= 5) {
+        state.speedKmh = Math.max(0, state.speedKmh * 0.85);
+      } else {
+        // Approximate speed: P = 0.25 * v^3 + 3.5 * v (rough bike+rider aero+rolling)
+        const targetSpeed = Math.min(68, Math.pow(state.displayPower / 0.16, 1 / 2.65) * 3.1);
+        state.speedKmh = state.speedKmh * 0.7 + targetSpeed * 0.3;
+      }
+    }
+
+    function cyclePowerSmoothing() {
+      const order = [1, 3, 5];
+      const next = order[(order.indexOf(state.smoothWindow) + 1) % order.length];
+      state.smoothWindow = next;
+      document.getElementById('btnSmooth').textContent = `${next}s průměr`;
+    }
+
+    /* =========================================================================
+       5. INTERVALS.ICU API & WORKOUT PARSERS (.ZWO + TEMPLATES)
+       ========================================================================= */
+    function setIntervalsRange(range) {
+      state.intervalsRange = range;
+      document.getElementById('btnRangeToday').className = range === 'today'
+        ? 'px-2 py-1 rounded-lg bg-indigo-600 text-white text-[11px] font-bold'
+        : 'px-2 py-1 rounded-lg bg-slate-800 text-slate-300 text-[11px] font-bold';
+      document.getElementById('btnRangeWeek').className = range === 'week'
+        ? 'px-2 py-1 rounded-lg bg-indigo-600 text-white text-[11px] font-bold'
+        : 'px-2 py-1 rounded-lg bg-slate-800 text-slate-300 text-[11px] font-bold';
+    }
+
+    function formatDateYMD(d) {
+      const y = d.getFullYear();
+      const m = String(d.getMonth() + 1).padStart(2, '0');
+      const day = String(d.getDate()).padStart(2, '0');
+      return `${y}-${m}-${day}`;
+    }
+
+    async function fetchIntervalsWorkouts() {
+      saveSettings();
+      if (!state.apiKey) {
+        showToast('Zadej prosím API klíč z Intervals.icu.');
+        return;
+      }
+
+      const listEl = document.getElementById('intervalsList');
+      listEl.innerHTML = '<div class="text-sky-400">Stahuji tréninky z Intervals.icu...</div>';
+
+      const now = new Date();
+      const oldest = new Date(now);
+      const newest = new Date(now);
+      if (state.intervalsRange === 'week') {
+        oldest.setDate(now.getDate() - 3);
+        newest.setDate(now.getDate() + 3);
+      }
+
+      const url = `https://intervals.icu/api/v1/athlete/${encodeURIComponent(state.athleteId || '0')}/events?oldest=${formatDateYMD(oldest)}&newest=${formatDateYMD(newest)}&resolve=true`;
+
+      try {
+        const res = await fetch(url, {
+          headers: { 'Authorization': 'Basic ' + btoa('API_KEY:' + state.apiKey) }
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status} (${res.statusText})`);
+        const events = await res.json();
+
+        const workouts = events.filter(e =>
+          e.category === 'WORKOUT' &&
+          e.workout_doc &&
+          Array.isArray(e.workout_doc.steps) &&
+          e.workout_doc.steps.length > 0
+        );
+
+        if (workouts.length === 0) {
+          listEl.innerHTML = '<div class="text-amber-400">V tomto rozmezí nebyl nalezen žádný strukturovaný trénink. Zkus přepnout na ±3 dny.</div>';
+          return;
+        }
+
+        listEl.innerHTML = '';
+        workouts.forEach(w => {
+          const dateStr = (w.start_date_local || '').slice(0, 10);
+          const durMin = Math.round((w.moving_time || w.workout_doc.duration || 0) / 60);
+          const btn = document.createElement('button');
+          btn.className = 'w-full p-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 flex items-center justify-between text-left transition';
+          btn.innerHTML = `
+            <div class="min-w-0 pr-2">
+              <div class="text-xs font-bold text-white truncate">${w.name || 'Trénink'}</div>
+              <div class="text-[11px] text-slate-400">${dateStr} • ${durMin} min</div>
+            </div>
+            <span class="px-2.5 py-1 rounded-lg bg-indigo-600 text-white text-[11px] font-bold shrink-0">Načíst</span>
+          `;
+          btn.onclick = () => {
+            const parsed = parseIntervalsWorkoutDoc(w.workout_doc);
+            if (parsed.length > 0) {
+              loadWorkout(w.name || 'Intervals.icu trénink', parsed);
+              closeModal('modalWorkouts');
+              showToast(`Načten trénink: ${w.name}`);
+            } else {
+              showToast('Nepodařilo se rozparsovat kroky tréninku.');
+            }
+          };
+          listEl.appendChild(btn);
+        });
+      } catch (err) {
+        listEl.innerHTML = `<div class="text-rose-400">Chyba API: ${err.message}. Zkontroluj API klíč a Athlete ID.</div>`;
+      }
+    }
+
+    function parseIntervalsWorkoutDoc(doc) {
+      const ftp = doc.ftp || state.ftp;
+      const flat = [];
+
+      function resolvePowerVal(val, units) {
+        if (val == null) return Math.round(ftp * 0.6);
+        if (units === 'w' || units === 'W') return Math.round(val);
+        // Default %ftp (can be 0.75 or 75)
+        return val > 3 ? Math.round((val / 100) * ftp) : Math.round(val * ftp);
+      }
+
+      function walk(steps) {
+        for (const s of steps) {
+          if (s.reps && Array.isArray(s.steps)) {
+            for (let r = 0; r < s.reps; r++) walk(s.steps);
+            continue;
+          }
+          const dur = Number(s.duration) || 60;
+          const p = s.power || {};
+          const units = p.units || '%ftp';
+          let startW, endW, isRamp = false;
+
+          if (p.start != null && p.end != null) {
+            const w1 = resolvePowerVal(p.start, units);
+            const w2 = resolvePowerVal(p.end, units);
+            if (s.ramp) {
+              startW = w1; endW = w2; isRamp = true;
+            } else {
+              startW = endW = Math.round((w1 + w2) / 2);
+            }
+          } else if (p.value != null) {
+            startW = endW = resolvePowerVal(p.value, units);
+          } else {
+            startW = endW = Math.round(ftp * 0.6);
+          }
+
+          let cad = null;
+          if (s.cadence) {
+            cad = s.cadence.value || (s.cadence.start ? `${s.cadence.start}-${s.cadence.end}` : null);
+          }
+
+          flat.push({
+            duration: dur,
+            startWatts: startW,
+            endWatts: endW,
+            isRamp,
+            text: s.text || (isRamp ? 'Rampa' : `${Math.round((startW / ftp) * 100)} % FTP`),
+            cadence: cad
+          });
+        }
+      }
+
+      walk(doc.steps || []);
+      return flat;
+    }
+
+    function handleZwoUpload(e) {
+      const file = e.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        try {
+          const xml = new DOMParser().parseFromString(reader.result, 'text/xml');
+          const name = xml.querySelector('name')?.textContent || file.name.replace(/\.zwo$/i, '');
+          const workoutNode = xml.querySelector('workout');
+          if (!workoutNode) throw new Error('Chybí element <workout>');
+
+          const steps = [];
+          const ftp = state.ftp;
+
+          for (const el of workoutNode.children) {
+            const tag = el.tagName;
+            const dur = Number(el.getAttribute('Duration')) || 60;
+            const text = el.querySelector('textevent')?.getAttribute('message') || tag;
+
+            if (tag === 'Warmup' || tag === 'Cooldown' || tag === 'Ramp') {
+              const pLo = Number(el.getAttribute('PowerLow')) || 0.5;
+              const pHi = Number(el.getAttribute('PowerHigh')) || 0.75;
+              steps.push({
+                duration: dur,
+                startWatts: Math.round(pLo * ftp),
+                endWatts: Math.round(pHi * ftp),
+                isRamp: true,
+                text,
+                cadence: el.getAttribute('Cadence') || null
+              });
+            } else if (tag === 'SteadyState' || tag === 'FreeRide') {
+              const p = Number(el.getAttribute('Power')) || 0.65;
+              const w = Math.round(p * ftp);
+              steps.push({
+                duration: dur,
+                startWatts: w,
+                endWatts: w,
+                isRamp: false,
+                text,
+                cadence: el.getAttribute('Cadence') || null
+              });
+            } else if (tag === 'IntervalsT') {
+              const reps = Number(el.getAttribute('Repeat')) || 1;
+              const onDur = Number(el.getAttribute('OnDuration')) || 30;
+              const offDur = Number(el.getAttribute('OffDuration')) || 30;
+              const onW = Math.round((Number(el.getAttribute('OnPower')) || 1.1) * ftp);
+              const offW = Math.round((Number(el.getAttribute('OffPower')) || 0.55) * ftp);
+              for (let i = 0; i < reps; i++) {
+                steps.push({ duration: onDur, startWatts: onW, endWatts: onW, isRamp: false, text: `Interval ${i + 1}/${reps}`, cadence: el.getAttribute('Cadence') || null });
+                steps.push({ duration: offDur, startWatts: offW, endWatts: offW, isRamp: false, text: `Odpočinek ${i + 1}/${reps}`, cadence: el.getAttribute('CadenceResting') || null });
+              }
+            }
+          }
+
+          if (steps.length === 0) throw new Error('Žádné platné kroky');
+          loadWorkout(name, steps);
+          closeModal('modalWorkouts');
+          showToast(`Načten .ZWO: ${name}`);
+        } catch (err) {
+          showToast(`Chyba .ZWO: ${err.message}`);
+        }
+      };
+      reader.readAsText(file);
+      e.target.value = '';
+    }
+
+    function loadTemplate(key) {
+      const f = state.ftp;
+      const pct = (p) => Math.round(f * p);
+      let name = '';
+      let steps = [];
+
+      if (key === 'z2') {
+        name = 'Vytrvalost Z2 (60 min)';
+        steps = [
+          { duration: 300, startWatts: pct(0.50), endWatts: pct(0.65), isRamp: true, text: 'Rozjetí – plynulý náběh', cadence: 88 },
+          { duration: 1200, startWatts: pct(0.68), endWatts: pct(0.68), isRamp: false, text: 'Stabilní Z2 vytrvalost', cadence: 90 },
+          { duration: 1200, startWatts: pct(0.72), endWatts: pct(0.72), isRamp: false, text: 'Vyšší Z2 – klidné dýchání', cadence: 90 },
+          { duration: 600, startWatts: pct(0.66), endWatts: pct(0.66), isRamp: false, text: 'Lehčí Z2 blok', cadence: 88 },
+          { duration: 300, startWatts: pct(0.60), endWatts: pct(0.45), isRamp: true, text: 'Vyjetí a zklidnění', cadence: 85 }
+        ];
+      } else if (key === 'sweetspot') {
+        name = 'Sweet Spot 3×12 min';
+        steps = [
+          { duration: 480, startWatts: pct(0.50), endWatts: pct(0.75), isRamp: true, text: 'Rozjetí', cadence: 90 },
+          { duration: 720, startWatts: pct(0.90), endWatts: pct(0.90), isRamp: false, text: 'Sweet Spot 1/3 – drž tempo!', cadence: 90 },
+          { duration: 240, startWatts: pct(0.55), endWatts: pct(0.55), isRamp: false, text: 'Odpočinek – napij se', cadence: 85 },
+          { duration: 720, startWatts: pct(0.90), endWatts: pct(0.90), isRamp: false, text: 'Sweet Spot 2/3 – uvolni ramena', cadence: 90 },
+          { duration: 240, startWatts: pct(0.55), endWatts: pct(0.55), isRamp: false, text: 'Odpočinek – napij se', cadence: 85 },
+          { duration: 720, startWatts: pct(0.92), endWatts: pct(0.92), isRamp: false, text: 'Sweet Spot 3/3 – závěrečný blok', cadence: 92 },
+          { duration: 360, startWatts: pct(0.60), endWatts: pct(0.45), isRamp: true, text: 'Vyjetí', cadence: 85 }
+        ];
+      } else if (key === 'vo2max') {
+        name = 'VO2max 2×10 (30/30)';
+        steps.push({ duration: 480, startWatts: pct(0.50), endWatts: pct(0.75), isRamp: true, text: 'Rozjetí', cadence: 90 });
+        for (let set = 1; set <= 2; set++) {
+          for (let i = 1; i <= 10; i++) {
+            steps.push({ duration: 30, startWatts: pct(1.20), endWatts: pct(1.20), isRamp: false, text: `Série ${set} • VO2max ${i}/10`, cadence: 98 });
+            steps.push({ duration: 30, startWatts: pct(0.55), endWatts: pct(0.55), isRamp: false, text: `Série ${set} • Pauza ${i}/10`, cadence: 85 });
+          }
+          if (set === 1) {
+            steps.push({ duration: 300, startWatts: pct(0.55), endWatts: pct(0.55), isRamp: false, text: 'Mezisériová pauza 5 min', cadence: 85 });
+          }
+        }
+        steps.push({ duration: 360, startWatts: pct(0.55), endWatts: pct(0.45), isRamp: true, text: 'Vyjetí', cadence: 85 });
+      } else {
+        name = 'Volná ERG jízda (60 min)';
+        steps = [{ duration: 3600, startWatts: pct(0.65), endWatts: pct(0.65), isRamp: false, text: 'Volný ERG blok – upravuj watty dle potřeby', cadence: null }];
+      }
+
+      loadWorkout(name, steps);
+      closeModal('modalWorkouts');
+    }
+
+    function loadWorkout(name, steps) {
+      state.workoutName = name;
+      state.steps = steps;
+      state.totalDuration = steps.reduce((acc, s) => acc + s.duration, 0);
+      resetWorkoutState();
+      document.getElementById('headerWorkoutName').textContent = name;
+      updateHUD();
+      drawChart();
+    }
+
+    function resetWorkoutState() {
+      state.isRunning = false;
+      state.elapsedSec = 0;
+      state.currentStepIdx = 0;
+      state.stepElapsedSec = 0;
+      state.records = [];
+      state.rolling30s = [];
+      state.npSum4 = 0;
+      state.npCount = 0;
+      state.powerSum = 0;
+      state.distanceKm = 0;
+      state.lastSentErgWatts = null;
+      updateStartPauseUI();
+      releaseWakeLock();
+    }
+
+    function confirmResetWorkout() {
+      resetWorkoutState();
+      closeModal('modalReset');
+      updateHUD();
+      drawChart();
+      showToast('Trénink byl resetován.');
+    }
+
+    /* =========================================================================
+       6. WORKOUT ENGINE (1 HZ TICK, ERG CONTROL, SIMULATOR)
+       ========================================================================= */
+    function getCurrentTargetWatts() {
+      if (!state.ergMode) return state.freeTargetWatts;
+      const step = state.steps[state.currentStepIdx];
+      if (!step) return 100;
+
+      let base = step.startWatts;
+      if (step.isRamp && step.duration > 0) {
+        const progress = Math.min(1, state.stepElapsedSec / step.duration);
+        base = step.startWatts + (step.endWatts - step.startWatts) * progress;
+      }
+      return Math.max(30, Math.round(base * (state.ergBiasPct / 100)));
+    }
+
+    function getZoneForWatts(watts) {
+      const pct = watts / state.ftp;
+      for (const z of ZONES) {
+        if (pct <= z.maxPct) return z;
+      }
+      return ZONES[ZONES.length - 1];
+    }
+
+    function toggleStartPause() {
+      ensureAudio();
+      state.isRunning = !state.isRunning;
+      updateStartPauseUI();
+
+      if (state.isRunning) {
+        requestWakeLock();
+        playBeep(880, 120);
+        if (state.ftmsControlChar) {
+          enqueueBleCommand([0x07], 'Start/Resume');
+          state.lastSentErgWatts = null;
+          sendTargetPowerERG(getCurrentTargetWatts());
+        }
+      } else {
+        releaseWakeLock();
+        if (state.ftmsControlChar) {
+          enqueueBleCommand([0x08, 0x02], 'Pause');
+        }
+      }
+    }
+
+    function updateStartPauseUI() {
+      const btn = document.getElementById('btnStartPause');
+      const icon = document.getElementById('startPauseIcon');
+      const txt = document.getElementById('startPauseText');
+      if (state.isRunning) {
+        btn.classList.remove('bg-emerald-600', 'hover:bg-emerald-500');
+        btn.classList.add('bg-amber-600', 'hover:bg-amber-500');
+        icon.textContent = '⏸';
+        txt.textContent = 'PAUZA';
+      } else {
+        btn.classList.add('bg-emerald-600', 'hover:bg-emerald-500');
+        btn.classList.remove('bg-amber-600', 'hover:bg-amber-500');
+        icon.textContent = '▶';
+        txt.textContent = state.elapsedSec > 0 ? 'POKRAČOVAT' : 'START';
+      }
+    }
+
+    function nextInterval() {
+      if (state.currentStepIdx < state.steps.length - 1) {
+        const rem = state.steps[state.currentStepIdx].duration - state.stepElapsedSec;
+        state.elapsedSec += rem;
+        state.currentStepIdx++;
+        state.stepElapsedSec = 0;
+        state.lastSentErgWatts = null;
+        if (state.isRunning) sendTargetPowerERG(getCurrentTargetWatts());
+        playBeep(990, 140);
+        updateHUD();
+        drawChart();
+      }
+    }
+
+    function prevInterval() {
+      if (state.stepElapsedSec > 5) {
+        state.elapsedSec -= state.stepElapsedSec;
+        state.stepElapsedSec = 0;
+      } else if (state.currentStepIdx > 0) {
+        state.elapsedSec -= state.stepElapsedSec;
+        state.currentStepIdx--;
+        state.elapsedSec -= state.steps[state.currentStepIdx].duration;
+        state.stepElapsedSec = 0;
+      }
+      state.elapsedSec = Math.max(0, state.elapsedSec);
+      state.lastSentErgWatts = null;
+      if (state.isRunning) sendTargetPowerERG(getCurrentTargetWatts());
+      updateHUD();
+      drawChart();
+    }
+
+    function adjustBias(delta) {
+      state.ergBiasPct = Math.max(50, Math.min(150, state.ergBiasPct + delta));
+      state.lastSentErgWatts = null;
+      if (state.isRunning) sendTargetPowerERG(getCurrentTargetWatts());
+      updateHUD();
+    }
+
+    function adjustFreeWatts(delta) {
+      state.freeTargetWatts = Math.max(40, Math.min(1200, state.freeTargetWatts + delta));
+      state.lastSentErgWatts = null;
+      if (state.isRunning) sendTargetPowerERG(state.freeTargetWatts);
+      updateHUD();
+    }
+
+    function toggleErgMode() {
+      state.ergMode = !state.ergMode;
+      const btn = document.getElementById('btnErgFree');
+      const ergCtrl = document.getElementById('ergBiasControls');
+      const freeCtrl = document.getElementById('freeWattsControls');
+      const label = document.getElementById('targetModeLabel');
+
+      if (state.ergMode) {
+        btn.textContent = 'Režim: ERG';
+        label.textContent = 'Cíl ERG';
+        ergCtrl.classList.remove('hidden');
+        freeCtrl.classList.add('hidden');
+        freeCtrl.classList.remove('grid');
+      } else {
+        state.freeTargetWatts = getCurrentTargetWatts();
+        btn.textContent = 'Režim: Volná (Manuál)';
+        label.textContent = 'Manuální W';
+        ergCtrl.classList.add('hidden');
+        freeCtrl.classList.remove('hidden');
+        freeCtrl.classList.add('grid');
+      }
+      state.lastSentErgWatts = null;
+      if (state.isRunning) sendTargetPowerERG(getCurrentTargetWatts());
+      updateHUD();
+    }
+
+    function toggleSimulator() {
+      state.simEnabled = !state.simEnabled;
+      const btn = document.getElementById('btnSimToggle');
+      if (state.simEnabled) {
+        btn.textContent = 'Sim: ZAP';
+        btn.classList.remove('bg-slate-800', 'text-amber-400');
+        btn.classList.add('bg-amber-500', 'text-slate-950');
+        showToast('Simulátor zapnut – klikni na START pro test jízdy.');
+      } else {
+        btn.textContent = 'Sim: VYP';
+        btn.classList.add('bg-slate-800', 'text-amber-400');
+        btn.classList.remove('bg-amber-500', 'text-slate-950');
+        onNewPowerSample(0);
+        state.cadence = 0;
+      }
+    }
+
+    // 1 Hz Master Clock
+    setInterval(() => {
+      const targetW = getCurrentTargetWatts();
+
+      // Simulator update
+      if (state.simEnabled) {
+        if (state.isRunning) {
+          const noise = (Math.random() - 0.5) * 10;
+          state.simPower += (targetW - state.simPower) * 0.35 + noise;
+          onNewPowerSample(Math.max(0, Math.round(state.simPower)));
+
+          const targetCad = (state.steps[state.currentStepIdx]?.cadence && typeof state.steps[state.currentStepIdx].cadence === 'number')
+            ? state.steps[state.currentStepIdx].cadence
+            : (targetW > state.ftp ? 96 : 90);
+          state.cadence = Math.round(targetCad + (Math.random() - 0.5) * 4);
+
+          const intensity = Math.min(1.25, state.displayPower / state.ftp);
+          const targetHr = 95 + intensity * (state.maxHr - 105);
+          state.simHr += (targetHr - state.simHr) * 0.04;
+          state.hr = Math.round(state.simHr);
+        } else {
+          state.simPower *= 0.6;
+          onNewPowerSample(Math.round(state.simPower));
+          state.cadence = 0;
+        }
+      }
+
+      if (state.isRunning && state.steps.length > 0) {
+        state.elapsedSec++;
+        state.stepElapsedSec++;
+        state.distanceKm += state.speedKmh / 3600;
+
+        // Telemetry & NP calculation
+        state.powerSum += state.rawPower;
+        state.rolling30s.push(state.rawPower);
+        if (state.rolling30s.length > 30) state.rolling30s.shift();
+        if (state.rolling30s.length === 30) {
+          const avg30 = state.rolling30s.reduce((a, b) => a + b, 0) / 30;
+          state.npSum4 += Math.pow(avg30, 4);
+          state.npCount++;
+        }
+
+        state.records.push({
+          time: new Date().toISOString(),
+          sec: state.elapsedSec,
+          power: state.rawPower,
+          target: targetW,
+          cadence: state.cadence,
+          hr: state.hr,
+          speed: state.speedKmh,
+          dist: state.distanceKm
+        });
+
+        // Step transition & 3-2-1 countdown
+        const step = state.steps[state.currentStepIdx];
+        const rem = step.duration - state.stepElapsedSec;
+        const cdOverlay = document.getElementById('countdownOverlay');
+        const cdNum = document.getElementById('countdownNumber');
+
+        if (rem <= 3 && rem > 0) {
+          playBeep(660, 110);
+          cdOverlay.classList.remove('hidden');
+          cdNum.textContent = rem;
+        } else {
+          cdOverlay.classList.add('hidden');
+        }
+
+        if (rem <= 0) {
+          if (state.currentStepIdx < state.steps.length - 1) {
+            state.currentStepIdx++;
+            state.stepElapsedSec = 0;
+            playBeep(990, 220);
+          } else {
+            // Workout finished!
+            state.isRunning = false;
+            updateStartPauseUI();
+            releaseWakeLock();
+            playBeep(1100, 400);
+            showToast('Trénink dokončen! Skvělá práce 🎉', 5000);
+            if (state.ftmsControlChar) enqueueBleCommand([0x08, 0x01], 'Stop');
+          }
+        }
+
+        // Send ERG update (every second on ramps if changed >= 2W, or immediately on step change)
+        const newTarget = getCurrentTargetWatts();
+        if (state.lastSentErgWatts === null || Math.abs(newTarget - state.lastSentErgWatts) >= 2) {
+          sendTargetPowerERG(newTarget);
+        }
+      }
+
+      updateHUD();
+      drawChart();
+    }, 1000);
+
+    function formatMMSS(sec) {
+      const s = Math.max(0, Math.round(sec));
+      const h = Math.floor(s / 3600);
+      const m = Math.floor((s % 3600) / 60);
+      const r = s % 60;
+      if (h > 0) return `${h}:${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
+      return `${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
+    }
+
+    function updateHUD() {
+      const targetW = getCurrentTargetWatts();
+      const zone = getZoneForWatts(state.displayPower > 10 ? state.displayPower : targetW);
+      const ftpPct = Math.round((state.displayPower / state.ftp) * 100);
+
+      // Power & Zone
+      document.getElementById('hudPower').textContent = state.displayPower;
+      document.getElementById('hudFtpPct').textContent = `${ftpPct} % FTP`;
+      document.getElementById('hudZoneLabel').textContent = zone.name;
+      document.getElementById('hudZoneLabel').style.color = zone.color;
+      document.getElementById('powerZoneBar').style.backgroundColor = zone.color;
+      document.getElementById('zoneDot').style.backgroundColor = zone.color;
+
+      // Target & Deviation
+      document.getElementById('hudTargetPower').textContent = targetW;
+      document.getElementById('hudBiasBadge').textContent = `${state.ergBiasPct} %`;
+      const dev = state.displayPower - targetW;
+      const devEl = document.getElementById('hudDeviation');
+      devEl.textContent = `${dev >= 0 ? '+' : ''}${dev} W`;
+      devEl.className = Math.abs(dev) <= 10
+        ? 'text-xs font-extrabold tabular-nums px-1.5 py-0.5 rounded bg-emerald-950 text-emerald-400'
+        : 'text-xs font-extrabold tabular-nums px-1.5 py-0.5 rounded bg-amber-950 text-amber-400';
+
+      // Cadence & HR
+      document.getElementById('hudCadence').textContent = state.cadence;
+      const step = state.steps[state.currentStepIdx];
+      document.getElementById('hudTargetCadence').textContent = step?.cadence ? `Cíl: ${step.cadence} RPM` : 'RPM';
+      document.getElementById('hudHR').textContent = state.hr > 0 ? state.hr : '--';
+      document.getElementById('hudHrPct').textContent = state.hr > 0 ? `${Math.round((state.hr / state.maxHr) * 100)} % max` : 'BPM';
+
+      // Interval & Next Step
+      if (step) {
+        const rem = Math.max(0, step.duration - state.stepElapsedSec);
+        document.getElementById('hudIntervalRem').textContent = formatMMSS(rem);
+        document.getElementById('hudStepCounter').textContent = `${state.currentStepIdx + 1} / ${state.steps.length}`;
+        document.getElementById('roadStepText').textContent = step.text;
+
+        const next = state.steps[state.currentStepIdx + 1];
+        if (next) {
+          const nextW = Math.round(next.startWatts * (state.ergBiasPct / 100));
+          document.getElementById('hudNextStep').textContent = `${nextW} W (${formatMMSS(next.duration)})`;
+        } else {
+          document.getElementById('hudNextStep').textContent = 'Cíl tréninku 🏁';
+        }
+      }
+
+      // Totals
+      document.getElementById('hudSpeed').textContent = state.speedKmh.toFixed(1);
+      document.getElementById('hudElapsed').textContent = formatMMSS(state.elapsedSec);
+      document.getElementById('hudTotalRem').textContent = formatMMSS(Math.max(0, state.totalDuration - state.elapsedSec));
+      document.getElementById('hudDist').textContent = `${state.distanceKm.toFixed(1)} km`;
+
+      const avgP = state.elapsedSec > 0 ? Math.round(state.powerSum / state.elapsedSec) : 0;
+      const np = state.npCount > 0 ? Math.round(Math.pow(state.npSum4 / state.npCount, 0.25)) : avgP;
+      document.getElementById('hudAvgPower').textContent = `${avgP} W`;
+      document.getElementById('hudNP').textContent = `${np} W`;
+    }
+
+    /* =========================================================================
+       7. LIVE WORKOUT PROFILE CHART (HTML5 CANVAS)
+       ========================================================================= */
+    const chartCanvas = document.getElementById('chartCanvas');
+    const chartCtx = chartCanvas.getContext('2d');
+
+    function drawChart() {
+      if (!chartCanvas.width || !chartCanvas.height || state.steps.length === 0) return;
+      const w = chartCanvas.width;
+      const h = chartCanvas.height;
+      const ctx = chartCtx;
+
+      ctx.clearRect(0, 0, w, h);
+
+      // Find max power for Y scaling
+      let maxW = state.ftp * 1.25;
+      for (const s of state.steps) {
+        maxW = Math.max(maxW, s.startWatts * 1.15, s.endWatts * 1.15);
+      }
+
+      const totalT = Math.max(1, state.totalDuration);
+      const padTop = 8;
+      const padBot = 4;
+      const usableH = h - padTop - padBot;
+
+      // Draw FTP dashed line
+      const ftpY = h - padBot - (state.ftp / maxW) * usableH;
+      ctx.strokeStyle = 'rgba(255,255,255,0.18)';
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.moveTo(0, ftpY);
+      ctx.lineTo(w, ftpY);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Draw workout blocks
+      let tAcc = 0;
+      state.steps.forEach((s, idx) => {
+        const x1 = (tAcc / totalT) * w;
+        const x2 = ((tAcc + s.duration) / totalT) * w;
+        const y1 = h - padBot - ((s.startWatts * state.ergBiasPct / 100) / maxW) * usableH;
+        const y2 = h - padBot - ((s.endWatts * state.ergBiasPct / 100) / maxW) * usableH;
+
+        const z = getZoneForWatts((s.startWatts + s.endWatts) / 2);
+        ctx.fillStyle = z.color;
+        ctx.globalAlpha = idx === state.currentStepIdx ? 0.85 : 0.42;
+
+        ctx.beginPath();
+        ctx.moveTo(x1, h - padBot);
+        ctx.lineTo(x1, y1);
+        ctx.lineTo(x2, y2);
+        ctx.lineTo(x2, h - padBot);
+        ctx.closePath();
+        ctx.fill();
+
+        ctx.globalAlpha = 1;
+        ctx.strokeStyle = 'rgba(15,23,42,0.8)';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+
+        tAcc += s.duration;
+      });
+
+      // Draw recorded power curve
+      if (state.records.length > 1) {
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        state.records.forEach((r, i) => {
+          const x = (r.sec / totalT) * w;
+          const y = h - padBot - (Math.min(maxW, r.power) / maxW) * usableH;
+          if (i === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        });
+        ctx.stroke();
+
+        // Draw recorded HR curve
+        if (state.records.some(r => r.hr > 0)) {
+          ctx.strokeStyle = 'rgba(251, 113, 133, 0.85)';
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          let started = false;
+          state.records.forEach((r) => {
+            if (r.hr <= 0) return;
+            const x = (r.sec / totalT) * w;
+            const y = h - padBot - (Math.min(state.maxHr + 10, r.hr) / (state.maxHr + 10)) * usableH;
+            if (!started) { ctx.moveTo(x, y); started = true; }
+            else ctx.lineTo(x, y);
+          });
+          ctx.stroke();
+        }
+      }
+
+      // Playhead
+      const playX = Math.min(w, (state.elapsedSec / totalT) * w);
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(playX, 0);
+      ctx.lineTo(playX, h);
+      ctx.stroke();
+    }
+
+    /* =========================================================================
+       8. 2.5D / PSEUDO-3D ALPINE ROAD VISUALIZER (ZWIFT / OUTRUN INSPIRED)
+       ========================================================================= */
+    const roadCanvas = document.getElementById('roadCanvas');
+    const roadCtx = roadCanvas.getContext('2d');
+    let roadOffset = 0;
+    let pedalPhase = 0;
+    let lastAnimTime = performance.now();
+
+    function animateRoad(now) {
+      requestAnimationFrame(animateRoad);
+      if (state.viewMode !== 'road' || !roadCanvas.width || !roadCanvas.height) {
+        lastAnimTime = now;
+        return;
+      }
+
+      const dt = Math.min(0.05, (now - lastAnimTime) / 1000);
+      lastAnimTime = now;
+
+      const speedFactor = state.isRunning ? Math.max(0.15, state.speedKmh / 25) : 0.08;
+      roadOffset = (roadOffset + dt * speedFactor * 2.2) % 1;
+
+      const rpm = state.cadence > 0 ? state.cadence : (state.isRunning ? 75 : 0);
+      pedalPhase += dt * (rpm / 60) * Math.PI * 2;
+
+      const w = roadCanvas.width;
+      const h = roadCanvas.height;
+      const ctx = roadCtx;
+      const horizonY = h * 0.44;
+      const zone = getZoneForWatts(state.displayPower > 10 ? state.displayPower : getCurrentTargetWatts());
+
+      // 1. Dynamic Sky Gradient
+      const skyGrad = ctx.createLinearGradient(0, 0, 0, horizonY);
+      skyGrad.addColorStop(0, zone.skyTop);
+      skyGrad.addColorStop(1, zone.skyBot);
+      ctx.fillStyle = skyGrad;
+      ctx.fillRect(0, 0, w, horizonY);
+
+      // Subtle glowing sun/horizon aura
+      const sunGrad = ctx.createRadialGradient(w * 0.5, horizonY, 5, w * 0.5, horizonY, w * 0.45);
+      sunGrad.addColorStop(0, zone.color + '55');
+      sunGrad.addColorStop(1, 'transparent');
+      ctx.fillStyle = sunGrad;
+      ctx.fillRect(0, 0, w, horizonY);
+
+      // 2. Parallax Alpine Mountains
+      drawMountainLayer(ctx, w, horizonY, '#0f172a', 0.65, 55, 0.004);
+      drawMountainLayer(ctx, w, horizonY, '#1e293b', 0.85, 32, 0.007);
+
+      // 3. Ground (Alpine Meadow / Dark Terrain)
+      const groundGrad = ctx.createLinearGradient(0, horizonY, 0, h);
+      groundGrad.addColorStop(0, '#0f172a');
+      groundGrad.addColorStop(1, '#064e3b');
+      ctx.fillStyle = groundGrad;
+      ctx.fillRect(0, horizonY, w, h - horizonY);
+
+      // 4. Perspective Road & Stripes
+      const roadTopW = w * 0.05;
+      const roadBotW = w * 0.78;
+
+      ctx.fillStyle = '#1e293b';
+      ctx.beginPath();
+      ctx.moveTo(w / 2 - roadTopW / 2, horizonY);
+      ctx.lineTo(w / 2 + roadTopW / 2, horizonY);
+      ctx.lineTo(w / 2 + roadBotW / 2, h);
+      ctx.lineTo(w / 2 - roadBotW / 2, h);
+      ctx.closePath();
+      ctx.fill();
+
+      // Road Segments (Curbs, Dashed Centerline, Roadside Trees/Posts)
+      const numSegs = 14;
+      for (let i = numSegs; i >= 0; i--) {
+        const z1 = (i + roadOffset) / numSegs;
+        const z2 = (i + 1 + roadOffset) / numSegs;
+        if (z1 <= 0.01) continue;
+
+        const p1 = Math.pow(z1, 2.2);
+        const p2 = Math.pow(Math.min(1, z2), 2.2);
+
+        const y1 = horizonY + p1 * (h - horizonY);
+        const y2 = horizonY + p2 * (h - horizonY);
+
+        const rw1 = roadTopW + p1 * (roadBotW - roadTopW);
+        const rw2 = roadTopW + p2 * (roadBotW - roadTopW);
+
+        // Alternating road edge curbs
+        const isAlt = i % 2 === 0;
+        ctx.fillStyle = isAlt ? zone.color : '#334155';
+        const curbW1 = Math.max(2, rw1 * 0.04);
+        const curbW2 = Math.max(2, rw2 * 0.04);
+
+        // Left curb
+        ctx.beginPath();
+        ctx.moveTo(w / 2 - rw1 / 2 - curbW1, y1);
+        ctx.lineTo(w / 2 - rw1 / 2, y1);
+        ctx.lineTo(w / 2 - rw2 / 2, y2);
+        ctx.lineTo(w / 2 - rw2 / 2 - curbW2, y2);
+        ctx.fill();
+
+        // Right curb
+        ctx.beginPath();
+        ctx.moveTo(w / 2 + rw1 / 2, y1);
+        ctx.lineTo(w / 2 + rw1 / 2 + curbW1, y1);
+        ctx.lineTo(w / 2 + rw2 / 2 + curbW2, y2);
+        ctx.lineTo(w / 2 + rw2 / 2, y2);
+        ctx.fill();
+
+        // Center dashed line
+        if (isAlt) {
+          ctx.fillStyle = 'rgba(248, 250, 252, 0.75)';
+          const lw1 = Math.max(1, rw1 * 0.015);
+          const lw2 = Math.max(1.5, rw2 * 0.015);
+          ctx.beginPath();
+          ctx.moveTo(w / 2 - lw1, y1);
+          ctx.lineTo(w / 2 + lw1, y1);
+          ctx.lineTo(w / 2 + lw2, y2);
+          ctx.lineTo(w / 2 - lw2, y2);
+          ctx.fill();
+        }
+
+        // Roadside pine trees
+        if (i % 2 === 0 && p1 > 0.04) {
+          const treeH = p1 * h * 0.42;
+          const treeW = treeH * 0.42;
+          drawPineTree(ctx, w / 2 - rw1 * 0.68, y1, treeW, treeH);
+          drawPineTree(ctx, w / 2 + rw1 * 0.68, y1, treeW, treeH);
+        }
+      }
+
+      // 5. Approaching Interval Gate (10 seconds before next interval!)
+      const step = state.steps[state.currentStepIdx];
+      const nextStep = state.steps[state.currentStepIdx + 1];
+      if (state.isRunning && step && nextStep) {
+        const rem = step.duration - state.stepElapsedSec;
+        if (rem <= 10 && rem > 0) {
+          const progress = 1 - (rem / 10); // 0 at horizon -> 1 at rider
+          const p = Math.pow(progress, 2.0);
+          const gy = horizonY + p * (h - horizonY) * 0.92;
+          const gw = (roadTopW + p * (roadBotW - roadTopW)) * 1.15;
+          const gh = Math.max(14, p * h * 0.48);
+          const nextW = Math.round(nextStep.startWatts * (state.ergBiasPct / 100));
+          const nextZone = getZoneForWatts(nextW);
+
+          ctx.save();
+          ctx.strokeStyle = nextZone.color;
+          ctx.lineWidth = Math.max(2, p * 8);
+          ctx.shadowColor = nextZone.color;
+          ctx.shadowBlur = 16;
+
+          // Gate posts & top arch
+          ctx.beginPath();
+          ctx.moveTo(w / 2 - gw / 2, gy);
+          ctx.lineTo(w / 2 - gw / 2, gy - gh);
+          ctx.lineTo(w / 2 + gw / 2, gy - gh);
+          ctx.lineTo(w / 2 + gw / 2, gy);
+          ctx.stroke();
+
+          // Banner plate
+          const bh = Math.max(12, gh * 0.28);
+          ctx.fillStyle = 'rgba(2, 6, 23, 0.88)';
+          ctx.fillRect(w / 2 - gw / 2, gy - gh, gw, bh);
+          ctx.strokeRect(w / 2 - gw / 2, gy - gh, gw, bh);
+
+          // Banner text
+          if (p > 0.08) {
+            ctx.shadowBlur = 0;
+            ctx.fillStyle = '#ffffff';
+            ctx.font = `900 ${Math.max(9, Math.round(bh * 0.62))}px Inter, sans-serif`;
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(`DALŠÍ: ${nextW} W`, w / 2, gy - gh + bh / 2);
+          }
+          ctx.restore();
+        }
+      }
+
+      // 6. Rear-View Cyclist Silhouette with Animated Pedaling
+      drawCyclist(ctx, w / 2, h * 0.91, Math.min(w, h) * 0.22, pedalPhase, zone.color);
+    }
+
+    function drawMountainLayer(ctx, w, horizonY, color, heightScale, amp, freq) {
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.moveTo(0, horizonY);
+      for (let x = 0; x <= w; x += 12) {
+        const y = horizonY - Math.abs(Math.sin(x * freq) * amp + Math.cos(x * freq * 2.1) * (amp * 0.45)) * heightScale;
+        ctx.lineTo(x, y);
+      }
+      ctx.lineTo(w, horizonY);
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    function drawPineTree(ctx, x, y, tw, th) {
+      ctx.fillStyle = '#064e3b';
+      ctx.beginPath();
+      ctx.moveTo(x, y - th);
+      ctx.lineTo(x - tw / 2, y);
+      ctx.lineTo(x + tw / 2, y);
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    function drawCyclist(ctx, cx, cy, scale, phase, accentColor) {
+      const sway = Math.sin(phase) * (scale * 0.05);
+      const leftKneeY = Math.sin(phase) * (scale * 0.14);
+      const rightKneeY = Math.sin(phase + Math.PI) * (scale * 0.14);
+
+      ctx.save();
+      ctx.translate(cx + sway, cy);
+
+      // Rear wheel shadow
+      ctx.fillStyle = 'rgba(0,0,0,0.45)';
+      ctx.beginPath();
+      ctx.ellipse(0, scale * 0.08, scale * 0.28, scale * 0.07, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Rear tire
+      ctx.strokeStyle = '#0f172a';
+      ctx.lineWidth = Math.max(4, scale * 0.09);
+      ctx.beginPath();
+      ctx.moveTo(0, scale * 0.05);
+      ctx.lineTo(0, -scale * 0.48);
+      ctx.stroke();
+
+      // Legs (pedaling animation)
+      ctx.strokeStyle = '#cbd5e1';
+      ctx.lineWidth = Math.max(4, scale * 0.12);
+      ctx.lineCap = 'round';
+      // Left leg
+      ctx.beginPath();
+      ctx.moveTo(-scale * 0.16, -scale * 0.52);
+      ctx.lineTo(-scale * 0.22, -scale * 0.22 + leftKneeY);
+      ctx.stroke();
+      // Right leg
+      ctx.beginPath();
+      ctx.moveTo(scale * 0.16, -scale * 0.52);
+      ctx.lineTo(scale * 0.22, -scale * 0.22 + rightKneeY);
+      ctx.stroke();
+
+      // Jersey / Torso
+      ctx.fillStyle = accentColor;
+      ctx.beginPath();
+      ctx.moveTo(-scale * 0.24, -scale * 0.52);
+      ctx.lineTo(-scale * 0.30, -scale * 0.92);
+      ctx.lineTo(scale * 0.30, -scale * 0.92);
+      ctx.lineTo(scale * 0.24, -scale * 0.52);
+      ctx.closePath();
+      ctx.fill();
+
+      // Helmet
+      ctx.fillStyle = '#f8fafc';
+      ctx.beginPath();
+      ctx.arc(0, -scale * 1.08, scale * 0.17, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Tail light glow
+      ctx.fillStyle = '#ef4444';
+      ctx.shadowColor = '#ef4444';
+      ctx.shadowBlur = 10;
+      ctx.beginPath();
+      ctx.arc(0, -scale * 0.46, Math.max(2.5, scale * 0.045), 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.restore();
+    }
+
+    function resizeCanvases() {
+      const roadSec = document.getElementById('roadSection');
+      if (!roadSec.classList.contains('hidden')) {
+        roadCanvas.width = roadSec.clientWidth;
+        roadCanvas.height = roadSec.clientHeight;
+      }
+      const chartCont = document.getElementById('chartContainer');
+      chartCanvas.width = chartCont.clientWidth;
+      chartCanvas.height = chartCont.clientHeight;
+    }
+
+    window.addEventListener('resize', () => {
+      resizeCanvases();
+      drawChart();
+    });
+
+    /* =========================================================================
+       9. EXPORT DATA (CSV & TCX)
+       ========================================================================= */
+    function exportData(format) {
+      if (state.records.length === 0) {
+        showToast('Zatím nejsou zaznamenána žádná data k exportu.');
+        return;
+      }
+
+      const safeName = state.workoutName.replace(/[^a-z0-9]/gi, '_').toLowerCase();
+      let content = '';
+      let mime = 'text/plain';
+      let ext = format;
+
+      if (format === 'csv') {
+        mime = 'text/csv;charset=utf-8;';
+        content = 'Time,Seconds,Power_W,Target_W,Cadence_RPM,HeartRate_BPM,Speed_kmh,Distance_km\n';
+        content += state.records.map(r =>
+          `${r.time},${r.sec},${r.power},${r.target},${r.cadence},${r.hr},${r.speed.toFixed(1)},${r.dist.toFixed(3)}`
+        ).join('\n');
+      } else {
+        mime = 'application/xml;charset=utf-8;';
+        const startIso = state.records[0].time;
+        const totalDistM = (state.distanceKm * 1000).toFixed(1);
+        const trackpoints = state.records.map(r => `
+          <Trackpoint>
+            <Time>${r.time}</Time>
+            <DistanceMeters>${(r.dist * 1000).toFixed(1)}</DistanceMeters>
+            ${r.hr > 0 ? `<HeartRateBpm><Value>${r.hr}</Value></HeartRateBpm>` : ''}
+            <Cadence>${r.cadence}</Cadence>
+            <Extensions>
+              <ns3:TPX xmlns:ns3="http://www.garmin.com/xmlschemas/ActivityExtension/v2">
+                <ns3:Watts>${r.power}</ns3:Watts>
+              </ns3:TPX>
+            </Extensions>
+          </Trackpoint>`).join('');
+
+        content = `<?xml version="1.0" encoding="UTF-8"?>
+<TrainingCenterDatabase xmlns="http://www.garmin.com/xmlschemas/TrainingCenterDatabase/v2">
+  <Activities>
+    <Activity Sport="Biking">
+      <Id>${startIso}</Id>
+      <Lap StartTime="${startIso}">
+        <TotalTimeSeconds>${state.elapsedSec}</TotalTimeSeconds>
+        <DistanceMeters>${totalDistM}</DistanceMeters>
+        <Intensity>Active</Intensity>
+        <TriggerMethod>Manual</TriggerMethod>
+        <Track>${trackpoints}
+        </Track>
+      </Lap>
+    </Activity>
+  </Activities>
+</TrainingCenterDatabase>`;
+      }
+
+      const blob = new Blob([content], { type: mime });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${safeName}_${formatDateYMD(new Date())}.${ext}`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      showToast(`Exportováno jako .${ext.toUpperCase()}`);
+    }
+
+    /* =========================================================================
+       10. BOOTSTRAP
+       ========================================================================= */
+    window.addEventListener('load', () => {
+      loadSettings();
+      loadTemplate('z2');
+      resizeCanvases();
+      drawChart();
+      requestAnimationFrame(animateRoad);
+    });
+  </script>
+</body>
+</html>
