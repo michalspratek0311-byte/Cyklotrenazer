@@ -125,6 +125,36 @@ function clearBleLog() {
   document.getElementById('bleLogBox').textContent = 'Log vymazán.';
 }
 
+async function copyBleLog() {
+  const box = document.getElementById('bleLogBox');
+  const text = box?.textContent?.trim() || '';
+  if (!text) {
+    showToast('Diagnostický log je prázdný.');
+    return;
+  }
+  try {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      await navigator.clipboard.writeText(text);
+    } else {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      const copied = document.execCommand('copy');
+      document.body.removeChild(ta);
+      if (!copied) {
+        throw new Error('Schránka není dostupná');
+      }
+    }
+    showToast('BLE log zkopírován do schránky.');
+  } catch (err) {
+    showToast(`Kopírování selhalo: ${err.message}`);
+  }
+}
+
 function resizeCanvases() {
   const roadSec = document.getElementById('roadSection');
   if (!roadSec.classList.contains('hidden')) {
@@ -1589,8 +1619,10 @@ document.querySelectorAll('[data-template]').forEach((btn) => {
 document.getElementById('inpZwoFile').addEventListener('change', handleZwoUpload);
 
 document.getElementById('btnConnectTrainer').addEventListener('click', () => ble.connectTrainer());
+document.getElementById('btnConnectTrainerAll').addEventListener('click', () => ble.connectTrainer({ acceptAll: true }));
 document.getElementById('btnDisconnectTrainer').addEventListener('click', () => ble.disconnectTrainer());
 document.getElementById('btnConnectHR').addEventListener('click', () => ble.connectHR());
+document.getElementById('btnCopyBleLog').addEventListener('click', copyBleLog);
 document.getElementById('btnClearBleLog').addEventListener('click', clearBleLog);
 
 document.getElementById('inpVoiceCoach').addEventListener('change', (e) => {

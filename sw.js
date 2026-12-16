@@ -1,4 +1,4 @@
-const CACHE_NAME = 'garaz-cockpit-v3';
+const CACHE_NAME = 'garaz-cockpit-v4';
 
 const APP_SHELL_ASSETS = [
   './',

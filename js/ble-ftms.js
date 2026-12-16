@@ -1,3 +1,17 @@
+export const ELITE_SERVICE_UUID = '347b0001-7635-408b-8918-8ff3949ce592';
+export const CSC_SERVICE_UUID = 0x1816;
+
+function formatCharacteristicProperties(props) {
+  if (!props) return 'none';
+  const flags = [];
+  if (props.read) flags.push('read');
+  if (props.write) flags.push('write');
+  if (props.writeWithoutResponse) flags.push('writeWithoutResponse');
+  if (props.notify) flags.push('notify');
+  if (props.indicate) flags.push('indicate');
+  return flags.length > 0 ? flags.join(',') : 'none';
+}
+
 function toDataView(input) {
   if (!input) return null;
   if (input instanceof DataView) return input;
@@ -515,6 +529,33 @@ export class BleFtmsController extends EventTarget {
     this.enqueueCommand([0x08, 0x01], 'Stop');
   }
 
+  async _logGattDiagnostics(server) {
+    if (typeof server?.getPrimaryServices !== 'function') return;
+    try {
+      const services = await server.getPrimaryServices();
+      this._log(`GATT diagnostika: nalezeno ${services.length} primárních služeb`);
+      for (const service of services) {
+        this._log(`  Služba: ${service.uuid}`);
+        try {
+          const chars = typeof service.getCharacteristics === 'function'
+            ? await service.getCharacteristics()
+            : [];
+          if (chars.length === 0) {
+            this._log('    (žádné charakteristiky)');
+          } else {
+            for (const char of chars) {
+              this._log(`    Char: ${char.uuid} [${formatCharacteristicProperties(char.properties)}]`);
+            }
+          }
+        } catch (charErr) {
+          this._log(`    (nelze načíst charakteristiky: ${charErr.message})`);
+        }
+      }
+    } catch (diagErr) {
+      this._log(`GATT diagnostika nedostupná: ${diagErr.message}`);
+    }
+  }
+
   async _connectTrainerDevice(device) {
     if (!device) return false;
     if (this.trainerDevice && typeof this.trainerDevice.removeEventListener === 'function') {
@@ -530,6 +571,7 @@ export class BleFtmsController extends EventTarget {
 
     this._log(`Připojuji k: ${device.name || 'Neznámý trenažér'}...`);
     const server = await device.gatt.connect();
+    await this._logGattDiagnostics(server);
 
     let connectedFTMS = false;
     try {
@@ -564,36 +606,78 @@ export class BleFtmsController extends EventTarget {
     }
 
     if (!connectedFTMS) {
-      const cps = await server.getPrimaryService(0x1818);
-      const cpChar = await cps.getCharacteristic(0x2A63);
-      await cpChar.startNotifications();
-      cpChar.addEventListener('characteristicvaluechanged', (event) => {
-        const parsed = parseCyclingPowerData(event.target.value);
-        if (parsed) this._emit('power-data', parsed);
-      });
-      this._log('Připojeno přes Cycling Power (0x1818) – pouze čtení dat.');
+      this.attachControlCharacteristic(null);
+      try {
+        const cps = await server.getPrimaryService(0x1818);
+        const cpChar = await cps.getCharacteristic(0x2A63);
+        await cpChar.startNotifications();
+        cpChar.addEventListener('characteristicvaluechanged', (event) => {
+          const parsed = parseCyclingPowerData(event.target.value);
+          if (parsed) this._emit('power-data', parsed);
+        });
+        const powerOnlyMsg = 'Připojeno jen pro čtení wattů (bez FTMS) – zkontroluj diagnostický log.';
+        this._log(powerOnlyMsg);
+        this._emit('trainer-status', {
+          connected: true,
+          name: device.name || 'Trenažér BLE',
+          mode: 'Power Only'
+        });
+        this._toast(powerOnlyMsg, 5000);
+        return true;
+      } catch (cpErr) {
+        this._log(`Nenalezeno FTMS (0x1826) ani Cycling Power (0x1818) – zkontroluj diagnostický log (${cpErr.message}).`);
+        this._toast('Nenalezeno FTMS ani Cycling Power – zkontroluj diagnostický log.', 5000);
+        if (typeof device.removeEventListener === 'function') {
+          device.removeEventListener('gattserverdisconnected', this._boundTrainerDisconnect);
+        }
+        if (device.gatt?.connected && typeof device.gatt.disconnect === 'function') {
+          this._trainerManualDisconnect = true;
+          device.gatt.disconnect();
+          this._trainerManualDisconnect = false;
+        }
+        this.trainerDevice = null;
+        return false;
+      }
     }
 
     this._emit('trainer-status', {
       connected: true,
       name: device.name || 'Trenažér BLE',
-      mode: connectedFTMS ? 'FTMS ERG' : 'Power Only'
+      mode: 'FTMS ERG'
     });
     this._toast(`Připojeno: ${device.name || 'Trenažér'}`);
     return true;
   }
 
-  async connectTrainer() {
+  async connectTrainer({ acceptAll = false } = {}) {
     if (typeof navigator === 'undefined' || !navigator.bluetooth) {
       this._toast('Web Bluetooth není v tomto prohlížeči podporován (použij Chrome na Androidu/PC).', 4500);
       return false;
     }
     try {
-      this._log('Vyhledávám trenažér (FTMS 0x1826 / Power 0x1818)...');
-      const device = await navigator.bluetooth.requestDevice({
-        filters: [{ services: [0x1826] }, { services: [0x1818] }],
-        optionalServices: [0x1826, 0x1818, 0x180D]
-      });
+      const optionalServices = [0x1826, 0x1818, CSC_SERVICE_UUID, ELITE_SERVICE_UUID];
+      let requestOptions;
+      if (acceptAll) {
+        this._log('Vyhledávám všechna BLE zařízení (fallback)...');
+        requestOptions = {
+          acceptAllDevices: true,
+          optionalServices
+        };
+      } else {
+        this._log('Vyhledávám trenažér (FTMS / Power / Elite Rampa)...');
+        requestOptions = {
+          filters: [
+            { services: [0x1826] },
+            { services: [0x1818] },
+            { services: [ELITE_SERVICE_UUID] },
+            { namePrefix: 'Rampa' },
+            { namePrefix: 'Elite' },
+            { namePrefix: 'ELITE' }
+          ],
+          optionalServices
+        };
+      }
+      const device = await navigator.bluetooth.requestDevice(requestOptions);
       return await this._connectTrainerDevice(device);
     } catch (err) {
       this._log(`Chyba připojení: ${err.message}`);

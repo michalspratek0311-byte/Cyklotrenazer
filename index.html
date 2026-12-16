@@ -396,17 +396,24 @@
       <div class="p-4 overflow-y-auto space-y-4">
         <!-- BLE Connections -->
         <div class="space-y-2.5">
-          <div class="p-3 rounded-xl bg-slate-950 border border-slate-800 flex items-center justify-between gap-2">
-            <div>
-              <div class="text-xs font-extrabold text-white">Chytrý trenažér (FTMS / Power)</div>
-              <div id="trainerStatusText" class="text-[11px] text-slate-400">Nepřipojeno</div>
+          <div class="p-3 rounded-xl bg-slate-950 border border-slate-800 space-y-2">
+            <div class="flex items-center justify-between gap-2">
+              <div>
+                <div class="text-xs font-extrabold text-white">Chytrý trenažér (FTMS / Power)</div>
+                <div id="trainerStatusText" class="text-[11px] text-slate-400">Nepřipojeno</div>
+              </div>
+              <div class="flex gap-1.5">
+                <button id="btnConnectTrainer" class="px-3 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold transition">
+                  Připojit BLE
+                </button>
+                <button id="btnDisconnectTrainer" class="hidden px-2.5 py-2 rounded-xl bg-rose-900/60 hover:bg-rose-800 text-rose-200 text-xs font-bold transition">
+                  Odpojit
+                </button>
+              </div>
             </div>
-            <div class="flex gap-1.5">
-              <button id="btnConnectTrainer" class="px-3 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold transition">
-                Připojit BLE
-              </button>
-              <button id="btnDisconnectTrainer" class="hidden px-2.5 py-2 rounded-xl bg-rose-900/60 hover:bg-rose-800 text-rose-200 text-xs font-bold transition">
-                Odpojit
+            <div class="pt-1 border-t border-slate-800 flex justify-end">
+              <button id="btnConnectTrainerAll" type="button" class="text-[11px] text-slate-400 hover:text-white underline transition">
+                Hledat všechna BLE zařízení (fallback)
               </button>
             </div>
           </div>
@@ -495,8 +502,9 @@
             <span class="text-[10px] text-slate-500">Rozbalit</span>
           </summary>
           <div class="p-3 border-t border-slate-800 space-y-2">
-            <div class="flex justify-end">
-              <button id="btnClearBleLog" class="text-[11px] text-slate-400 hover:text-white underline">Vymazat log</button>
+            <div class="flex items-center justify-end gap-3">
+              <button id="btnCopyBleLog" type="button" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-bold text-sky-400 transition">Kopírovat log</button>
+              <button id="btnClearBleLog" type="button" class="text-[11px] text-slate-400 hover:text-white underline">Vymazat log</button>
             </div>
             <pre id="bleLogBox" class="h-36 overflow-y-auto text-[10px] font-mono text-emerald-400 bg-black/60 p-2 rounded-lg whitespace-pre-wrap break-all">Připraveno k připojení BLE...</pre>
           </div>
